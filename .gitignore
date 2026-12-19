@@ -1,0 +1,11 @@
+# Local artifacts & evidence outputs
+__pycache__/
+*.pyc
+.DS_Store
+*.tmp
+*.log
+check_tla_evidence.*/
+evidence/
+out.json
+states/
+*.old

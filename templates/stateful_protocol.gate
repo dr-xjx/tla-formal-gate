@@ -1,0 +1,5 @@
+# Stateful protocol gate witnesses and reachability
+WITNESS "LateStartReopens" INVARIANT:StoppedSticky
+WITNESS "DoubleWorker" INVARIANT:WorkerBound
+WITNESS "NeverStops" PROPERTY:Terminates
+REACH StoppedWithLateExit

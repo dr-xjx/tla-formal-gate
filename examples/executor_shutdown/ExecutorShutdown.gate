@@ -1,0 +1,5 @@
+# ExecutorShutdown mutation witnesses and reachability checks
+WITNESS "DropQueuedOnShutdown" INVARIANT:NoLostWaiter
+WITNESS "ForgetNotifyOnCancel" PROPERTY:CallerAlwaysCompletes
+REACH CanceledWhileWaiting
+REACH CompletedNormally

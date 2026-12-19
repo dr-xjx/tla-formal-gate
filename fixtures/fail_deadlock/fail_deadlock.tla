@@ -1,0 +1,8 @@
+---- MODULE fail_deadlock ----
+EXTENDS Naturals
+CONSTANT Mutation
+VARIABLE x
+Init == x = 0
+Next == x = 0 /\ x' = IF Mutation = "M1" THEN 9 ELSE 1
+Inv == x \in {0, 1}
+====
