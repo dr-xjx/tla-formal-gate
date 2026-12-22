@@ -1,5 +1,7 @@
 # ExecutorShutdown mutation witnesses and reachability checks
 WITNESS "DropQueuedOnShutdown" INVARIANT:NoLostWaiter
+WITNESS "SecondShutdownRaces" INVARIANT:ShutdownReturnsAfterCancel
 WITNESS "ForgetNotifyOnCancel" PROPERTY:CallerAlwaysCompletes
 REACH CanceledWhileWaiting
+REACH SecondShutdownAfterCancel
 REACH CompletedNormally

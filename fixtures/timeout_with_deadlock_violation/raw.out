@@ -1,0 +1,11 @@
+@!@!@STARTMSG 2262:0 @!@!@
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+@!@!@ENDMSG 2262 @!@!@
+@!@!@STARTMSG 2185:0 @!@!@
+Starting... (2026-12-22 01:00:00)
+@!@!@ENDMSG 2185 @!@!@
+@!@!@STARTMSG 2114:1 @!@!@
+Deadlock reached.
+@!@!@ENDMSG 2114 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+1: <Initial predicate>

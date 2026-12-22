@@ -1,5 +1,6 @@
 # LeaseLock mutation witnesses and reachability checks
 WITNESS "BlindRelease" INVARIANT:NoForeignUnlock
+WITNESS "IgnoreTokenCheck" INVARIANT:NoForeignUnlock
 WITNESS "NoTokenIncrement" INVARIANT:NoStaleTokenGrant
 REACH StaleReleaseDropped
 REACH ReacquiredAfterExpiry

@@ -45,7 +45,8 @@ FaultAbortToIdle ==
   /\ active_workers' = 0
   /\ UNCHANGED <<stop_req, ever_stopped>>
 
-LateWorkerExit ==
+(* Terminal self-loop (stuttering) while in stopped state *)
+StoppedStutter ==
   /\ state = "stopped"
   /\ UNCHANGED vars
 
@@ -54,12 +55,12 @@ Next ==
   \/ RequestStop
   \/ (Mutation # "NeverStops" /\ WorkerExit)
   \/ FaultAbortToIdle
-  \/ LateWorkerExit
+  \/ StoppedStutter
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(WorkerExit)
 
 StoppedSticky == ever_stopped => (state = "stopped")
 WorkerBound == active_workers \in {0, 1}
 Terminates == [](stop_req => <>(state = "stopped"))
-StoppedWithLateExit == ever_stopped /\ (state = "stopped") /\ stop_req
+StoppedAfterRequest == ever_stopped /\ (state = "stopped") /\ stop_req
 ====

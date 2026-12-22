@@ -44,11 +44,15 @@ EXPLORE_MODE=0
 SELFTEST_MODE=0
 VERSION_MODE=0
 JSON_OUT=""
+JSON_SET=0
 OUT_DIR=""
 TARGETS=()
 
 usage_err() {
   echo "ERROR: $*" >&2
+  if [ "$JSON_SET" -eq 1 ] && [ -n "$JSON_OUT" ]; then
+    echo "ERROR: previous --json file (if any) at $JSON_OUT is NOT from this run" >&2
+  fi
   exit 2
 }
 
@@ -82,7 +86,11 @@ while [ "$#" -gt 0 ]; do
       ;;
     --json)
       [ "$#" -ge 2 ] || usage_err "--json requires a path"
+      JSON_SET=1
       JSON_OUT="$2"
+      if [ -z "$JSON_OUT" ]; then
+        usage_err "--json path must not be empty"
+      fi
       shift 2
       ;;
     --out-dir)
@@ -135,14 +143,13 @@ if [ "$SELFTEST_MODE" -eq 1 ] && [ "${#TARGETS[@]}" -gt 0 ]; then
 fi
 
 # 工具链发现与防篡改校验（先于任何输出，缺失直接 exit 2 不打印半行）
-command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not found" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || usage_err "python3 not found"
 if command -v timeout >/dev/null 2>&1; then
   TIMEOUT_BIN="$(command -v timeout)"
 elif command -v gtimeout >/dev/null 2>&1; then
   TIMEOUT_BIN="$(command -v gtimeout)"
 else
-  echo "ERROR: timeout (or gtimeout) not found" >&2
-  exit 2
+  usage_err "timeout (or gtimeout) not found"
 fi
 
 sha256_file() {
@@ -157,8 +164,7 @@ sha256_file() {
 }
 
 if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
-  echo "ERROR: neither sha256sum nor shasum found" >&2
-  exit 2
+  usage_err "neither sha256sum nor shasum found"
 fi
 
 query_java_major() {
@@ -178,23 +184,19 @@ JAR_PATH="${TLA_JAR:-$TLA_HOME/tla2tools.jar}"
 
 if [ -n "${TLA_JAR:-}" ]; then
   if [ ! -f "$JAR_PATH" ] || [ -L "$JAR_PATH" ]; then
-    echo "ERROR: TLA_JAR missing or symlink at $JAR_PATH" >&2
-    exit 2
+    usage_err "TLA_JAR missing or symlink at $JAR_PATH"
   fi
   CUR_JAR_SHA256="$(sha256_file "$JAR_PATH")"
   if [ "$CUR_JAR_SHA256" != "$EXPECTED_JAR_SHA256" ]; then
-    echo "ERROR: TLA_JAR checksum mismatch at $JAR_PATH (expected $EXPECTED_JAR_SHA256, got $CUR_JAR_SHA256)" >&2
-    exit 2
+    usage_err "TLA_JAR checksum mismatch at $JAR_PATH (expected $EXPECTED_JAR_SHA256, got $CUR_JAR_SHA256)"
   fi
 fi
 
 if [ ! -f "$VERSIONS_FILE" ] || [ -L "$VERSIONS_FILE" ]; then
-  echo "ERROR: TLA+ toolchain missing or unverified ($VERSIONS_FILE); run: bash $SCRIPT_DIR/install_toolchain.sh" >&2
-  exit 2
+  usage_err "TLA+ toolchain missing or unverified ($VERSIONS_FILE); run: bash $SCRIPT_DIR/install_toolchain.sh"
 fi
 if [ ! -f "$JAR_PATH" ] || [ -L "$JAR_PATH" ]; then
-  echo "ERROR: tla2tools.jar missing or symlink at $JAR_PATH; run: bash $SCRIPT_DIR/install_toolchain.sh" >&2
-  exit 2
+  usage_err "tla2tools.jar missing or symlink at $JAR_PATH; run: bash $SCRIPT_DIR/install_toolchain.sh"
 fi
 
 read_ver_key() {
@@ -210,8 +212,7 @@ REC_TLC_VER="$(read_ver_key "TLA2TOOLS_VERSION")"
 CUR_JAR_SHA256="$(sha256_file "$JAR_PATH")"
 
 if [ "$CUR_JAR_SHA256" != "$EXPECTED_JAR_SHA256" ] || [ "$CUR_JAR_SHA256" != "$REC_JAR_SHA256" ]; then
-  echo "ERROR: tla2tools.jar checksum mismatch at $JAR_PATH; run: bash $SCRIPT_DIR/install_toolchain.sh" >&2
-  exit 2
+  usage_err "tla2tools.jar checksum mismatch at $JAR_PATH; run: bash $SCRIPT_DIR/install_toolchain.sh"
 fi
 
 JAVA_BIN=""
@@ -239,30 +240,25 @@ if [ -n "$PREF_JAVA" ] && [ -n "$PREF_LIBJVM" ]; then
   CUR_JAVA_SHA256="$(sha256_file "$PREF_JAVA")"
   CUR_LIBJVM_SHA256="$(sha256_file "$PREF_LIBJVM")"
   if [ -z "$REC_JAVA_SHA256" ] || [ "$CUR_JAVA_SHA256" != "$REC_JAVA_SHA256" ]; then
-    echo "ERROR: installed JRE java binary checksum mismatch at $PREF_JAVA; run: bash $SCRIPT_DIR/install_toolchain.sh" >&2
-    exit 2
+    usage_err "installed JRE java binary checksum mismatch at $PREF_JAVA; run: bash $SCRIPT_DIR/install_toolchain.sh"
   fi
   if [ -n "$REC_LIBJVM_SHA256" ] && [ "$CUR_LIBJVM_SHA256" != "$REC_LIBJVM_SHA256" ]; then
-    echo "ERROR: installed JRE libjvm checksum mismatch at $PREF_LIBJVM; run: bash $SCRIPT_DIR/install_toolchain.sh" >&2
-    exit 2
+    usage_err "installed JRE libjvm checksum mismatch at $PREF_LIBJVM; run: bash $SCRIPT_DIR/install_toolchain.sh"
   fi
   JAVA_BIN="$PREF_JAVA"
   JRE_STATUS="verified"
 elif [ "$REC_JAVA_MODE" = "system" ] && [ -n "$REC_SYS_JAVA" ]; then
   # 受控系统 Java 模式（由 install_toolchain.sh --use-system-java 登记，仍要求 >= 17 与散列校验）
   if [ ! -x "$REC_SYS_JAVA" ] || [ ! -f "$REC_SYS_JAVA" ] || [ -L "$REC_SYS_JAVA" ]; then
-    echo "ERROR: registered system java missing or symlinked ($REC_SYS_JAVA); rerun install_toolchain.sh --use-system-java" >&2
-    exit 2
+    usage_err "registered system java missing or symlinked ($REC_SYS_JAVA); rerun install_toolchain.sh --use-system-java"
   fi
   SYS_MAJ="$(query_java_major "$REC_SYS_JAVA")"
   if [ "$SYS_MAJ" -lt 17 ]; then
-    echo "ERROR: registered system java must be >= 17 (got major=$SYS_MAJ): $REC_SYS_JAVA" >&2
-    exit 2
+    usage_err "registered system java must be >= 17 (got major=$SYS_MAJ): $REC_SYS_JAVA"
   fi
   CUR_JAVA_SHA256="$(sha256_file "$REC_SYS_JAVA")"
   if [ -z "$REC_JAVA_SHA256" ] || [ "$CUR_JAVA_SHA256" != "$REC_JAVA_SHA256" ]; then
-    echo "ERROR: registered system java checksum mismatch ($REC_SYS_JAVA); rerun install_toolchain.sh --use-system-java" >&2
-    exit 2
+    usage_err "registered system java checksum mismatch ($REC_SYS_JAVA); rerun install_toolchain.sh --use-system-java"
   fi
   if [ -n "$REC_LIBJVM_SHA256" ]; then
     SYS_HOME="$(cd "$(dirname "$REC_SYS_JAVA")/.." && pwd)"
@@ -278,8 +274,7 @@ elif [ "$REC_JAVA_MODE" = "system" ] && [ -n "$REC_SYS_JAVA" ]; then
       fi
     done
     if [ -z "$SYS_LIBJVM" ] || [ "$(sha256_file "$SYS_LIBJVM")" != "$REC_LIBJVM_SHA256" ]; then
-      echo "ERROR: registered system libjvm mismatch; rerun install_toolchain.sh --use-system-java" >&2
-      exit 2
+      usage_err "registered system libjvm mismatch; rerun install_toolchain.sh --use-system-java"
     fi
   fi
   JAVA_BIN="$REC_SYS_JAVA"
@@ -298,8 +293,7 @@ elif [ "${TLA_ALLOW_SYSTEM_JAVA:-0}" = "1" ]; then
       JAVA_BIN="$CAND_JAVA"
       JRE_STATUS="system-unverified"
     else
-      echo "ERROR: TLA_ALLOW_SYSTEM_JAVA=1 requires java >= 17 (got major=$CAND_MAJ): $CAND_JAVA" >&2
-      exit 2
+      usage_err "TLA_ALLOW_SYSTEM_JAVA=1 requires java >= 17 (got major=$CAND_MAJ): $CAND_JAVA"
     fi
   fi
 else
@@ -315,14 +309,12 @@ else
 fi
 
 if [ -z "$JAVA_BIN" ]; then
-  echo "ERROR: verified JRE missing under $TLA_HOME/jre; run: bash $SCRIPT_DIR/install_toolchain.sh (or --use-system-java)" >&2
-  exit 2
+  usage_err "verified JRE missing under $TLA_HOME/jre; run: bash $SCRIPT_DIR/install_toolchain.sh (or --use-system-java)"
 fi
 
 JAVA_VERSION_LINE="$(env -i PATH=/usr/bin:/bin "$JAVA_BIN" -version 2>&1 | awk 'NR==1 {print; exit}')"
 if [ -z "$JAVA_VERSION_LINE" ]; then
-  echo "ERROR: failed to query java -version from $JAVA_BIN" >&2
-  exit 2
+  usage_err "failed to query java -version from $JAVA_BIN"
 fi
 
 if [ "$VERSION_MODE" -eq 1 ]; then
@@ -332,21 +324,36 @@ if [ "$VERSION_MODE" -eq 1 ]; then
   exit 0
 fi
 
-WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/check_tla_work.XXXXXX")"
-EVIDENCE_AUTO=0
-if [ -z "$OUT_DIR" ]; then
-  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/check_tla_evidence.XXXXXX")"
-  EVIDENCE_AUTO=1
-else
-  mkdir -p "$OUT_DIR"
-fi
-
+WORK_TMP=""
 cleanup() {
   if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then
     rm -rf "$WORK_TMP"
   fi
 }
 trap cleanup EXIT
+
+# Pre-validate --json path type on Bash side before creating temp/evidence dirs (never delete unrelated files).
+if [ "$JSON_SET" -eq 1 ] && [ "$VERSION_MODE" -eq 0 ]; then
+  if [ -L "$JSON_OUT" ] || { [ -e "$JSON_OUT" ] && [ ! -f "$JSON_OUT" ]; }; then
+    usage_err "--json path must be a regular non-symlink file: $JSON_OUT"
+  fi
+fi
+
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/check_tla_work.XXXXXX")" || usage_err "failed to create temp dir"
+EVIDENCE_AUTO=0
+if [ -z "$OUT_DIR" ]; then
+  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/check_tla_evidence.XXXXXX")" || usage_err "failed to create auto out-dir"
+  EVIDENCE_AUTO=1
+else
+  if [ -e "$OUT_DIR" ] && [ ! -d "$OUT_DIR" ]; then
+    usage_err "--out-dir exists and is not a directory: $OUT_DIR"
+  fi
+  if ! mkdir -p "$OUT_DIR"; then
+    usage_err "failed to create out-dir: $OUT_DIR"
+  fi
+fi
+
+export CHECK_TLA_JSON_SET="$JSON_SET"
 
 export CHECK_TLA_SCRIPT_DIR="$SCRIPT_DIR"
 export CHECK_TLA_SKILL_ROOT="$SKILL_ROOT"
@@ -373,9 +380,12 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 
 SCRIPT_DIR = os.environ["CHECK_TLA_SCRIPT_DIR"]
 SKILL_ROOT = os.environ["CHECK_TLA_SKILL_ROOT"]
@@ -394,14 +404,205 @@ DEFAULT_MIN_DISTINCT = int(os.environ["CHECK_TLA_MIN_DISTINCT"])
 EXPLORE_MODE = os.environ["CHECK_TLA_EXPLORE"] == "1"
 SELFTEST_MODE = os.environ["CHECK_TLA_SELFTEST"] == "1"
 JSON_OUT = os.environ["CHECK_TLA_JSON_OUT"]
+JSON_SET = os.environ.get("CHECK_TLA_JSON_SET", "0") == "1"
 
 MAX_TLA_LINES = 250
 MAX_TLA_BYTES = 16384
 MAX_TLA_LINE_BYTES = 300
 MAX_CFG_LINES = 60
+MAX_CFG_BYTES = 16384
 MAX_GATE_LINES = 40
+MAX_GATE_BYTES = 16384
 MAX_TLC_OUT_BYTES = 50 * 1024 * 1024
 SANY_TIMEOUT = 60
+TLC_WORKERS = 1
+MAX_HEAP = "2g"
+RUN_ID = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + ("-%d-%s" % (os.getpid(), uuid.uuid4().hex[:8]))
+RUN_OUT_DIR = os.path.join(OUT_DIR, RUN_ID)
+
+
+def check_existing_json_ownership(path):
+    """
+    Validate an existing regular file targeted by --json:
+    - returns ("OWNED_COPY", "") only when valid JSON has tool == "check_tla.sh"
+      and is NOT a self-referencing historical authoritative <out_dir>/check_tla.json.
+    - returns ("AUTHORITATIVE", reason) when it points at a historical authoritative result (MUST NOT overwrite).
+    - returns ("UNRELATED", reason) for anything else (MUST NOT delete/overwrite).
+    """
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        return ("UNRELATED", "not a regular file")
+    if st.st_size > 32 * 1024 * 1024:
+        return ("UNRELATED", "existing file exceeds 32MB")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+        try:
+            st2 = os.fstat(fd)
+            if not stat.S_ISREG(st2.st_mode) or (st2.st_dev, st2.st_ino) != (st.st_dev, st.st_ino):
+                return ("UNRELATED", "file identity changed while inspecting")
+            data = os.read(fd, 32 * 1024 * 1024 + 1)
+        finally:
+            os.close(fd)
+        if len(data) > 32 * 1024 * 1024:
+            return ("UNRELATED", "existing file exceeds 32MB")
+        obj = json.loads(data.decode("utf-8"))
+        if not (isinstance(obj, dict) and obj.get("tool") == "check_tla.sh"):
+            return ("UNRELATED", "not produced by check_tla.sh")
+        real_self = os.path.realpath(path)
+        existing_auth = obj.get("authoritative_json")
+        if isinstance(existing_auth, str) and existing_auth and os.path.realpath(existing_auth) == real_self:
+            return ("AUTHORITATIVE", "refusing to overwrite historical authoritative run JSON: %s" % path)
+        existing_out_dir = obj.get("out_dir")
+        if isinstance(existing_out_dir, str) and existing_out_dir:
+            cand_auth = os.path.realpath(os.path.join(existing_out_dir, "check_tla.json"))
+            if real_self == cand_auth:
+                return ("AUTHORITATIVE", "refusing to overwrite historical authoritative run JSON: %s" % path)
+        return ("OWNED_COPY", "")
+    except Exception:
+        return ("UNRELATED", "existing file is not valid check_tla.sh JSON")
+
+
+def validate_json_out_path(path, protected_paths, out_dir):
+    """
+    Single output management gate for --json:
+    - rejects explicit empty string
+    - rejects symlinks, directories, non-regular files
+    - rejects collisions with any input (.tla/.cfg/.gate) or out_dir
+    - rejects overwriting historical authoritative <run_out_dir>/check_tla.json files
+    - rejects overwriting pre-existing files not owned by check_tla.sh
+    - checks parent directory is writable (creates missing parent directories)
+    Returns (ok: bool, err_msg: str).
+    """
+    if not path:
+        return (False, "--json path must not be empty")
+    abs_p = os.path.abspath(path)
+    real_p = os.path.realpath(abs_p)
+    protected_set = set()
+    for pp in list(protected_paths) + [out_dir, RUN_OUT_DIR]:
+        if pp:
+            protected_set.add(os.path.abspath(pp))
+            protected_set.add(os.path.realpath(pp))
+    if abs_p in protected_set or real_p in protected_set:
+        return (False, "--json path collides with input or --out-dir: %s" % path)
+
+    if os.path.lexists(abs_p):
+        try:
+            st = os.lstat(abs_p)
+        except OSError as exc:
+            return (False, "cannot stat --json path %s: %s" % (path, exc))
+        if stat.S_ISLNK(st.st_mode):
+            return (False, "--json path must not be a symlink: %s" % path)
+        if not stat.S_ISREG(st.st_mode):
+            return (False, "--json path exists and is not a regular file: %s" % path)
+        own_kind, own_msg = check_existing_json_ownership(abs_p)
+        if own_kind == "AUTHORITATIVE":
+            return (False, own_msg)
+        if own_kind != "OWNED_COPY":
+            return (False, "refusing to overwrite pre-existing unrelated file at --json: %s (%s)" % (path, own_msg))
+
+    parent = os.path.dirname(abs_p) or "."
+    try:
+        if not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+    except OSError as exc:
+        return (False, "failed to create parent directory for --json %s: %s" % (path, exc))
+    if not os.access(parent, os.W_OK | os.X_OK):
+        return (False, "--json parent directory is not writable: %s" % parent)
+    return (True, "")
+
+
+def write_json_atomic(path, payload):
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path) or "."
+    if not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".check_tla_json.", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, abs_path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def publish_json_outputs(payload, json_out, json_validated, protected_paths=None):
+    """Write authoritative run JSON inside RUN_OUT_DIR, then atomically publish to validated --json."""
+    auth_path = os.path.realpath(os.path.join(RUN_OUT_DIR, "check_tla.json"))
+    enriched = dict(payload)
+    enriched["authoritative_json"] = auth_path
+    try:
+        write_json_atomic(auth_path, enriched)
+    except Exception as exc:
+        print("ERROR: failed to write authoritative run JSON %s: %s" % (auth_path, exc), file=sys.stderr)
+        if json_out:
+            print("ERROR: previous --json file (if any) at %s is STALE and NOT from this run" % json_out, file=sys.stderr)
+        return False
+    if json_out:
+        if not json_validated:
+            print("ERROR: --json path not approved for overwrite: %s; authoritative result at %s" % (json_out, auth_path), file=sys.stderr)
+            return False
+        # Re-check path identity immediately before atomic replace.
+        jok, jerr = validate_json_out_path(json_out, protected_paths or [], OUT_DIR)
+        if not jok:
+            print("ERROR: pre-commit --json check failed (%s); previous file (if any) NOT overwritten; authoritative result at %s" % (jerr, auth_path), file=sys.stderr)
+            return False
+        try:
+            write_json_atomic(json_out, enriched)
+        except Exception as exc:
+            print("ERROR: failed to write --json %s (%s); previous file (if any) is STALE and NOT from this run; authoritative result at %s" % (json_out, exc, auth_path), file=sys.stderr)
+            return False
+    return True
+
+
+def read_regular_file_bounded(path, max_bytes):
+    """Validate regular non-symlink file, non-blocking open, re-verify (st_dev, st_ino), enforce hard byte cap."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        return ("MISSING", None, 0, str(exc))
+    if stat.S_ISLNK(st.st_mode):
+        return ("SYMLINK", None, st.st_size, "symlink forbidden")
+    if not stat.S_ISREG(st.st_mode):
+        return ("NOT_REGULAR", None, st.st_size, "non-regular file forbidden")
+    if st.st_size > max_bytes:
+        return ("TOO_LARGE", None, st.st_size, "bytes=%d exceeds hard cap %d" % (st.st_size, max_bytes))
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        return ("OPEN_ERR", None, st.st_size, str(exc))
+    try:
+        st2 = os.fstat(fd)
+        if not stat.S_ISREG(st2.st_mode):
+            return ("NOT_REGULAR", None, st2.st_size, "non-regular file forbidden")
+        if (st2.st_dev, st2.st_ino) != (st.st_dev, st.st_ino):
+            return ("IDENTITY_CHANGED", None, st2.st_size, "file identity changed between lstat and open")
+        if st2.st_size > max_bytes:
+            return ("TOO_LARGE", None, st2.st_size, "bytes=%d exceeds hard cap %d" % (st2.st_size, max_bytes))
+        chunks = []
+        total = 0
+        while True:
+            try:
+                buf = os.read(fd, min(8192, max_bytes + 1 - total))
+            except OSError as exc:
+                return ("READ_ERR", None, total, str(exc))
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                return ("TOO_LARGE", None, total, "bytes>%d exceeds hard cap %d" % (max_bytes, max_bytes))
+            chunks.append(buf)
+        return ("OK", b"".join(chunks), total, "")
+    finally:
+        os.close(fd)
 
 MOD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -424,6 +625,7 @@ ALL_CFG_KW = ALLOWED_CFG_KW | FORBIDDEN_CFG_KW
 
 REJECTED_WARNINGS = set([2149, 2253, 2255, 2258])
 CFG_ERROR_CODES = set([2229, 2230, 2257, 2259, 2272, 2273, 2274, 2280])
+MEASURED_DECISIVE_CODES_CLS1 = set([2103, 2107, 2108, 2110, 2112, 2114, 2116, 2132, 2233, 2272, 3002])
 KNOWN_DECISIVE_ERRORS = set([
     2103, 2104, 2105, 2106, 2107, 2108, 2109, 2110, 2111, 2112, 2113,
     2114, 2115, 2116, 2117, 2118, 2120, 2123, 2124, 2125, 2132,
@@ -1542,6 +1744,10 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
     finished_frames = 0
     start_frames = 0
     stats_frames = 0
+    start_idx = -1
+    success_idx = -1
+    stats_idx = -1
+    finished_idx = -1
     stats_tuples = set()
     error_frames = []
     rejected_warn_frames = []
@@ -1551,20 +1757,34 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
     back_state_nums = []
     state_frame_count = 0
 
-    for fr in frames:
+    for idx, fr in enumerate(frames):
         c = fr["code"]
         cls = fr["cls"]
         txt = fr["text"]
         if c not in KNOWN_DECISIVE_ERRORS and c not in KNOWN_INFO_OR_TRACE:
             unknown_frames.append(fr)
+        if c in MEASURED_DECISIVE_CODES_CLS1 and cls != 1:
+            return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "unexpected class %d for decisive code %d" % (cls, c)}
         if c == 2185:
+            if cls != 0:
+                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "unexpected class %d for lifecycle frame 2185" % cls}
             start_frames += 1
+            start_idx = idx
         elif c == 2193:
+            if cls != 0:
+                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "unexpected class %d for lifecycle frame 2193" % cls}
             success_frames += 1
+            success_idx = idx
         elif c == 2186:
+            if cls != 0:
+                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "unexpected class %d for lifecycle frame 2186" % cls}
             finished_frames += 1
+            finished_idx = idx
         elif c == 2199:
+            if cls != 0:
+                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "unexpected class %d for stats frame 2199" % cls}
             stats_frames += 1
+            stats_idx = idx
             m = re.search(r"(\d+)\s+states generated,\s+(\d+)\s+distinct states found,\s+(\d+)\s+states left on queue", txt)
             if not m:
                 return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "malformed 2199 stats frame"}
@@ -1608,6 +1828,10 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
         return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "2193 success coexists with error frames"}
     if success_frames == 1 and (rc != 0 or finished_frames == 0 or queue_left is None or queue_left != 0):
         return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "2193 with bad rc/finished/queue_left"}
+    if success_frames == 1 and (start_frames != 1 or not (start_idx < success_idx < finished_idx)):
+        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "invalid lifecycle frame order (expected 2185 < 2193 < 2186)"}
+    if success_frames == 1 and (stats_frames != 1 or not (start_idx < stats_idx < finished_idx)):
+        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "invalid stats frame order (expected 2185 < 2199 < 2186)"}
 
     for fr in error_frames:
         if fr["code"] in (2107, 2108):
@@ -1721,6 +1945,236 @@ def extract_progress_hint(raw_text):
     return ""
 
 
+def scan_partial_tlc_violation(raw_text):
+    """
+    Strictly scan a timed-out/truncated TLC -tool log before considering TIMEOUT_BUDGET.
+    - Closed violation/error/rejected-warning frames -> FAIL with mapped reason (non-downgradable).
+    - Unclosed error/violation/warning/trace-header frames -> FAIL (TLC_ERROR / TLC_WARNING_REJECTED), non-downgradable.
+    - Mismatched frame pairing or protocol marker injection -> FAIL (OUTPUT_TAMPER), non-downgradable.
+    - Returns dict {"verdict": "FAIL", ...} if non-downgradable, or {"has_start": bool, "has_search_progress": bool} otherwise.
+    """
+    stack = []
+    frames = []
+    open_error_headers = []
+    mismatched = None
+    marker_injection = None
+    in_sany = False
+    saw_sany_start = False
+
+    def _is_non_downgradable_header(code, cls):
+        return (
+            cls == 1
+            or code in REJECTED_WARNINGS
+            or code in CFG_ERROR_CODES
+            or code in (2107, 2108, 2110, 2112, 2114, 2116, 2121, 2264, 3002)
+            or (code in MEASURED_DECISIVE_CODES_CLS1)
+        )
+
+    for lineno, line in enumerate(raw_text.splitlines(), 1):
+        m_start = re.match(r"^@!@!@STARTMSG (\d+):(\d+) @!@!@$", line)
+        m_end = re.match(r"^@!@!@ENDMSG (\d+) @!@!@$", line)
+        if m_start:
+            code = int(m_start.group(1))
+            cls = int(m_start.group(2))
+            if code == 2219:
+                in_sany = False
+            fr = {"code": code, "cls": cls, "start_line": lineno, "lines": []}
+            if _is_non_downgradable_header(code, cls):
+                open_error_headers.append(fr)
+            stack.append(fr)
+        elif m_end:
+            code = int(m_end.group(1))
+            if not stack or stack[-1]["code"] != code:
+                mismatched = (code, lineno)
+                break
+            fr = stack.pop()
+            fr["text"] = "\n".join(fr["lines"])
+            if "@!@!@" in fr["text"]:
+                marker_injection = (code, lineno)
+                break
+            frames.append(fr)
+            if code == 2220 and not saw_sany_start:
+                in_sany = True
+                saw_sany_start = True
+        elif stack:
+            stack[-1]["lines"].append(line)
+        else:
+            if line.strip() and "@!@!@" in line:
+                marker_injection = (0, lineno)
+                break
+
+    has_2122 = any(fr["code"] == 2122 for fr in frames)
+    has_2218 = any(fr["code"] == 2218 for fr in frames)
+    state_frame_count = sum(1 for fr in frames if fr["code"] == 2217)
+    ph = extract_progress_hint(raw_text)
+
+    def _fail_info(reason, code, detail_prefix, vname=""):
+        detail = detail_prefix
+        if ph:
+            detail += "; progress_hint: " + ph
+        return {
+            "verdict": "FAIL",
+            "reason": reason,
+            "detail": detail,
+            "progress_hint": ph,
+            "distinct": 0,
+            "generated": 0,
+            "depth": 0,
+            "violated_name": vname,
+            "has_2122": has_2122,
+            "has_2218": has_2218,
+            "state_frame_count": state_frame_count,
+        }
+
+    if marker_injection is not None:
+        return _fail_info(
+            "OUTPUT_TAMPER", marker_injection[0],
+            "protocol marker corruption in frame %d at line %d before timeout" % marker_injection,
+        )
+    if mismatched is not None:
+        return _fail_info(
+            "OUTPUT_TAMPER", mismatched[0],
+            "mismatched ENDMSG %d at line %d before timeout" % mismatched,
+        )
+
+    # 1) Check closed frames for decisive violations / warnings / errors.
+    for fr in frames:
+        c = fr["code"]
+        txt = fr["text"]
+        if c in REJECTED_WARNINGS:
+            return _fail_info("TLC_WARNING_REJECTED", c, "rejected warning frame %d at line %d before timeout" % (c, fr["start_line"]))
+        if c in (2107, 2110):
+            m = re.search(r"Invariant\s+([A-Za-z_][A-Za-z0-9_]*)\s+is violated", txt)
+            vname = m.group(1) if m else ""
+            return _fail_info("VIOLATION_INVARIANT", c, "violation frame %d (%s) at line %d observed before timeout" % (c, vname, fr["start_line"]), vname)
+        if c == 2114:
+            return _fail_info("DEADLOCK", c, "deadlock frame 2114 at line %d observed before timeout" % fr["start_line"], "DEADLOCK")
+        if c == 2116:
+            m = re.search(r"Temporal property\s+([A-Za-z_][A-Za-z0-9_]*)\s+was violated", txt)
+            vname = m.group(1) if m else ""
+            return _fail_info("VIOLATION_TEMPORAL", c, "temporal violation frame 2116 (%s) at line %d observed before timeout" % (vname, fr["start_line"]), vname)
+        if c == 2112:
+            m = re.search(r"Action property\s+([A-Za-z_][A-Za-z0-9_]*)\s+is violated", txt)
+            vname = m.group(1) if m else ""
+            return _fail_info("VIOLATION_TEMPORAL", c, "action violation frame 2112 (%s) at line %d observed before timeout" % (vname, fr["start_line"]), vname)
+        if c in CFG_ERROR_CODES:
+            return _fail_info("ILLEGAL_CFG", c, "cfg error frame %d at line %d observed before timeout" % (c, fr["start_line"]))
+        if c == 3002:
+            return _fail_info("SANY_ERROR", c, "SANY error frame 3002 at line %d observed before timeout" % fr["start_line"])
+
+    for fr in frames:
+        c = fr["code"]
+        if fr["cls"] == 1:
+            return _fail_info("TLC_ERROR", c, "error frame %d:%d at line %d observed before timeout" % (c, fr["cls"], fr["start_line"]))
+
+    # 2) Any unclosed error/violation/warning/trace-header frame MUST also block TIMEOUT_BUDGET.
+    for fr in stack:
+        c = fr["code"]
+        cls = fr["cls"]
+        if _is_non_downgradable_header(c, cls):
+            partial_txt = "\n".join(fr["lines"])
+            m_inv = re.search(r"Invariant\s+([A-Za-z_][A-Za-z0-9_]*)\s+is violated", partial_txt)
+            hint_sym = m_inv.group(1) if m_inv else ""
+            rsn = "TLC_WARNING_REJECTED" if c in REJECTED_WARNINGS else "TLC_ERROR"
+            detail = "unclosed error/violation frame %d:%d at line %d%s before timeout (non-downgradable)" % (
+                c, cls, fr["start_line"], (" (%s)" % hint_sym) if hint_sym else ""
+            )
+            return _fail_info(rsn, c, detail, "")
+
+    # 3) Post-search completion/finish frames (closed OR unclosed in stack) and ordering/class anomalies
+    #    MUST NOT be downgraded to TIMEOUT_BUDGET.
+    all_frames = list(frames) + list(stack)
+    for fr in all_frames:
+        c = fr["code"]
+        if c in (2185, 2193, 2199, 2186) and fr["cls"] != 0:
+            return _fail_info(
+                "OUTPUT_TAMPER", c,
+                "unexpected class %d for lifecycle/stats frame %d at line %d before timeout (non-downgradable)" % (fr["cls"], c, fr["start_line"]),
+            )
+
+    start_indices = [i for i, fr in enumerate(all_frames) if fr["code"] == 2185 and fr["cls"] == 0]
+    success_indices = [i for i, fr in enumerate(all_frames) if fr["code"] == 2193 and fr["cls"] == 0]
+    stats_indices = [i for i, fr in enumerate(all_frames) if fr["code"] == 2199 and fr["cls"] == 0]
+    finished_indices = [i for i, fr in enumerate(all_frames) if fr["code"] == 2186 and fr["cls"] == 0]
+
+    if len(start_indices) > 1 or len(success_indices) > 1 or len(stats_indices) > 1 or len(finished_indices) > 1:
+        return _fail_info("OUTPUT_TAMPER", 2185, "duplicate lifecycle/stats frame observed before timeout (non-downgradable)")
+
+    first_start = start_indices[0] if start_indices else -1
+    first_finish_bound = min(
+        success_indices + finished_indices + ([len(all_frames)] if not (success_indices or finished_indices) else [])
+    )
+    if success_indices or finished_indices or stats_indices:
+        if (
+            (success_indices and first_start >= 0 and success_indices[0] < first_start)
+            or (stats_indices and first_start >= 0 and stats_indices[0] < first_start)
+            or (finished_indices and first_start >= 0 and finished_indices[0] < first_start)
+            or (success_indices and finished_indices and success_indices[0] > finished_indices[0])
+            or (stats_indices and finished_indices and stats_indices[0] > finished_indices[0])
+        ):
+            return _fail_info("OUTPUT_TAMPER", 2193, "lifecycle/stats frame order anomaly observed before timeout (non-downgradable)")
+        seen_codes = [c for c, idxs in ((2193, success_indices), (2199, stats_indices), (2186, finished_indices)) if idxs]
+        has_unclosed_fin = any(fr["code"] in (2193, 2199, 2186) for fr in stack)
+        return _fail_info(
+            "TLC_FINISH_TIMEOUT", seen_codes[0],
+            "TLC timed out during completion/finalization (%s frame(s) %s; non-downgradable)" % (
+                "unclosed" if has_unclosed_fin else "closed", seen_codes
+            ),
+        )
+
+    # Real in-flight search progress MUST be a closed frame strictly after 2185:0 and exclude final 2199 stats.
+    closed_starts = [i for i, fr in enumerate(frames) if fr["code"] == 2185 and fr["cls"] == 0]
+    has_start = bool(closed_starts)
+    has_search_progress = has_start and any(
+        i > closed_starts[0] and i < first_finish_bound and fr["code"] in (2269, 2190, 2200) and fr["cls"] == 0
+        for i, fr in enumerate(frames)
+    )
+    return {"verdict": "NO_ERROR", "has_start": has_start, "has_search_progress": has_search_progress, "progress_hint": ph}
+
+
+def evaluate_tlc_timeout_output(raw_text, mod_name="", emit_stderr=False):
+    scan = scan_partial_tlc_violation(raw_text)
+    if scan["verdict"] == "FAIL":
+        return scan
+    if not raw_text.strip():
+        return {
+            "verdict": "FAIL",
+            "reason": "TLC_STARTUP_TIMEOUT",
+            "detail": "TLC timed out with empty output (no search progress evidence; non-downgradable)",
+            "progress_hint": "",
+            "distinct": 0, "generated": 0, "depth": 0,
+            "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0,
+        }
+    if not (scan.get("has_start") and scan.get("has_search_progress")):
+        ph = scan.get("progress_hint", "")
+        return {
+            "verdict": "FAIL",
+            "reason": "TLC_STARTUP_TIMEOUT",
+            "detail": "TLC timed out before measurable search progress (has_start=%s has_search_progress=%s; non-downgradable)" % (
+                scan.get("has_start"), scan.get("has_search_progress")
+            ),
+            "progress_hint": ph,
+            "distinct": 0, "generated": 0, "depth": 0,
+            "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0,
+        }
+    ph = scan.get("progress_hint", "")
+    if emit_stderr and ph:
+        print("TIMEOUT_PROGRESS %s: %s" % (mod_name, ph), file=sys.stderr)
+    return {
+        "verdict": "TIMEOUT",
+        "reason": "TIMEOUT_BUDGET",
+        "detail": ("progress_hint: " + ph) if ph else "",
+        "progress_hint": ph,
+        "distinct": 0,
+        "generated": 0,
+        "depth": 0,
+        "violated_name": "",
+        "has_2122": False,
+        "has_2218": False,
+        "state_frame_count": 0,
+    }
+
+
 def run_isolated_cmd(cmd, cwd, timeout_sec, run_dir):
     priv_home = os.path.join(run_dir, "priv_home")
     priv_tmp = os.path.join(run_dir, "priv_tmp")
@@ -1811,7 +2265,9 @@ def verify_generated_cfg_safety(gen_cfg_text, parsed_tla_for_run, main_cfg, reac
     return (True, "")
 
 
-def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
+def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
+    eval_t0 = time.monotonic()
+    res_meta = {"workers": TLC_WORKERS, "max_heap": MAX_HEAP, "timeout_sec": timeout_sec}
     if os.path.islink(tla_path) or not os.path.isfile(tla_path):
         return {"usage_err": "missing or symlinked .tla: %s" % tla_path}
     src_dir = os.path.dirname(os.path.abspath(tla_path))
@@ -1825,61 +2281,36 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
     cfg_src = os.path.join(src_dir, mod_name + ".cfg")
     gate_src = os.path.join(src_dir, mod_name + ".gate")
 
-    if os.path.islink(cfg_src):
-        return {
-            "name": mod_name, "verdict": "FAIL", "reason": "ILLEGAL_CFG",
-            "distinct": 0, "generated": 0, "depth": 0,
-            "witness": "NA", "targets_witnessed": "0/0", "unwitnessed": "none",
-            "reach": "NA", "deadlock_check": "on",
-            "min_distinct": min_distinct, "tlc_rc": -1, "jre": JRE_STATUS, "sha256": "",
-            "detail": "symlinked .cfg forbidden",
-        }
-    if os.path.islink(gate_src):
-        return {
-            "name": mod_name, "verdict": "FAIL", "reason": "ILLEGAL_WITNESS",
-            "distinct": 0, "generated": 0, "depth": 0,
-            "witness": "NA", "targets_witnessed": "0/0", "unwitnessed": "none",
-            "reach": "NA", "deadlock_check": "on",
-            "min_distinct": min_distinct, "tlc_rc": -1, "jre": JRE_STATUS, "sha256": "",
-            "detail": "symlinked .gate forbidden",
-        }
+    ev_model_dir = os.path.join(RUN_OUT_DIR, "%s-%02d" % (mod_name, target_idx))
+    try:
+        os.makedirs(ev_model_dir, exist_ok=False)
+    except OSError as exc:
+        return {"usage_err": "failed to create unique output directory %s: %s" % (ev_model_dir, exc)}
 
-    iso_dir = os.path.join(WORK_TMP, "iso_" + mod_name + "_" + str(int(time.time() * 1e6)))
-    os.makedirs(iso_dir, exist_ok=True)
-    iso_tla = os.path.join(iso_dir, mod_name + ".tla")
-    shutil.copyfile(tla_path, iso_tla)
-
-    has_cfg = os.path.isfile(cfg_src)
-    iso_cfg = os.path.join(iso_dir, mod_name + ".cfg")
-    if has_cfg:
-        shutil.copyfile(cfg_src, iso_cfg)
-
-    has_gate = os.path.isfile(gate_src)
-    iso_gate = os.path.join(iso_dir, mod_name + ".gate")
-    if has_gate:
-        shutil.copyfile(gate_src, iso_gate)
-
-    h = hashlib.sha256()
-    with open(iso_tla, "rb") as f:
-        tla_bytes = f.read()
-    h.update(tla_bytes)
-    cfg_bytes = b""
-    if has_cfg:
-        with open(iso_cfg, "rb") as f:
-            cfg_bytes = f.read()
-    h.update(b"\x00CFG\x00" + cfg_bytes)
-    gate_bytes = b""
-    if has_gate:
-        with open(iso_gate, "rb") as f:
-            gate_bytes = f.read()
-    h.update(b"\x00GATE\x00" + gate_bytes)
-    bundle_sha = h.hexdigest()
-
-    ev_model_dir = os.path.join(OUT_DIR, mod_name)
-    os.makedirs(ev_model_dir, exist_ok=True)
     run_counter = [0]
+    runs_meta = []
 
-    def make_res(verdict, reason, distinct=0, generated=0, depth=0, witness="NA", tw="0/0", uw="none", reach="NA", dl="on", tlc_rc=-1, detail="", runs=None, consts=None, progress_hint=""):
+    def build_timing(runs_list):
+        sany_tot = sum(int(x.get("sany_ms", 0)) for x in runs_list)
+        tlc_main = sum(int(x.get("tlc_ms", 0)) for x in runs_list if x.get("stage") == "tlc_main")
+        tlc_sub = sum(int(x.get("tlc_ms", 0)) for x in runs_list if x.get("stage") in ("tlc_witness", "tlc_reach"))
+        total_ms = int(round((time.monotonic() - eval_t0) * 1000))
+        return {
+            "sany_total_ms": sany_tot,
+            "tlc_main_ms": tlc_main,
+            "tlc_subruns_ms": tlc_sub,
+            "total_ms": max(total_ms, sany_tot + tlc_main + tlc_sub),
+        }
+
+    bundle_sha = ""
+
+    def make_res(
+        verdict, reason, distinct=0, generated=0, depth=0, witness="NA", tw="0/0", uw="none",
+        reach="NA", dl="on", tlc_rc=-1, detail="", runs=None, consts=None, progress_hint="",
+        targets_declared=0, targets_declared_witnessed=0, targets_actually_caught=0,
+        witness_caught_count=0, witness_total_count=0,
+    ):
+        rlist = runs if runs is not None else []
         return {
             "name": mod_name,
             "verdict": verdict,
@@ -1889,6 +2320,11 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
             "depth": depth,
             "witness": witness,
             "targets_witnessed": tw,
+            "targets_declared": targets_declared,
+            "targets_declared_witnessed": targets_declared_witnessed,
+            "targets_actually_caught": targets_actually_caught,
+            "witness_caught_count": witness_caught_count,
+            "witness_total_count": witness_total_count,
             "unwitnessed": uw,
             "reach": reach,
             "deadlock_check": dl,
@@ -1898,9 +2334,60 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
             "sha256": bundle_sha,
             "detail": detail,
             "progress_hint": progress_hint,
+            "out_dir": ev_model_dir,
+            "resources": dict(res_meta),
+            "timing_ms": build_timing(rlist),
             "constants": consts or {},
-            "runs": runs or [],
+            "runs": rlist,
         }
+
+    # Bounded regular-file validation before copying or reading any input content.
+    tla_status, tla_bytes, tla_sz, tla_err = read_regular_file_bounded(tla_path, MAX_TLA_BYTES)
+    if tla_status == "TOO_LARGE":
+        return make_res("FAIL", "LINE_BUDGET", detail="tla %s" % tla_err)
+    if tla_status != "OK":
+        return {"usage_err": "invalid .tla (%s): %s" % (tla_status, tla_path)}
+
+    has_cfg = False
+    cfg_bytes = b""
+    if os.path.lexists(cfg_src):
+        cfg_status, cfg_bytes, cfg_sz, cfg_err = read_regular_file_bounded(cfg_src, MAX_CFG_BYTES)
+        if cfg_status == "TOO_LARGE":
+            return make_res("FAIL", "LINE_BUDGET", detail="cfg %s" % cfg_err)
+        if cfg_status != "OK":
+            return make_res("FAIL", "ILLEGAL_CFG", detail="invalid .cfg (%s): %s" % (cfg_status, cfg_err))
+        has_cfg = True
+
+    has_gate = False
+    gate_bytes = b""
+    if os.path.lexists(gate_src):
+        gate_status, gate_bytes, gate_sz, gate_err = read_regular_file_bounded(gate_src, MAX_GATE_BYTES)
+        if gate_status == "TOO_LARGE":
+            return make_res("FAIL", "LINE_BUDGET", detail="gate %s" % gate_err)
+        if gate_status != "OK":
+            return make_res("FAIL", "ILLEGAL_WITNESS", detail="invalid .gate (%s): %s" % (gate_status, gate_err))
+        has_gate = True
+
+    iso_dir = os.path.join(WORK_TMP, "iso_" + mod_name + "_" + str(int(time.time() * 1e6)) + "_" + uuid.uuid4().hex[:6])
+    try:
+        os.makedirs(iso_dir, exist_ok=True)
+        iso_tla = os.path.join(iso_dir, mod_name + ".tla")
+        with open(iso_tla, "wb") as f:
+            f.write(tla_bytes)
+        if has_cfg:
+            with open(os.path.join(iso_dir, mod_name + ".cfg"), "wb") as f:
+                f.write(cfg_bytes)
+        if has_gate:
+            with open(os.path.join(iso_dir, mod_name + ".gate"), "wb") as f:
+                f.write(gate_bytes)
+    except OSError as exc:
+        return {"usage_err": "failed to create model isolation workspace (%s): %s" % (iso_dir, exc)}
+
+    h = hashlib.sha256()
+    h.update(tla_bytes)
+    h.update(b"\x00CFG\x00" + cfg_bytes)
+    h.update(b"\x00GATE\x00" + gate_bytes)
+    bundle_sha = h.hexdigest()
 
     # Step 1: Budget
     tla_lines = count_physical_lines(tla_bytes)
@@ -1946,12 +2433,13 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
     if err:
         return make_res("FAIL", err, detail=msg)
     dl_str = "on" if cfg_info["deadlock_check"] else "off"
-    default_tw = "0/%d" % (len(cfg_info["invariants"]) + len(cfg_info["properties"]))
+    n_declared_targets = len(cfg_info["invariants"]) + len(cfg_info["properties"])
+    zero_tw = "0/%d" % n_declared_targets
 
     # Step 6 & 7: Targets & Fairness
     err, msg, spec_info = check_targets_and_fairness(parsed_tla, cfg_info)
     if err:
-        return make_res("FAIL", err, tw=default_tw, dl=dl_str, detail=msg, consts=cfg_info["constants"])
+        return make_res("FAIL", err, tw=zero_tw, dl=dl_str, detail=msg, consts=cfg_info["constants"], targets_declared=n_declared_targets)
 
     # Step 8: Gate & Witness dependency
     gate_text = None
@@ -1959,85 +2447,128 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
         try:
             gate_text = gate_bytes.decode("utf-8")
         except UnicodeDecodeError:
-            return make_res("FAIL", "ILLEGAL_WITNESS", tw=default_tw, dl=dl_str, detail="non-UTF-8 gate", consts=cfg_info["constants"])
+            return make_res("FAIL", "ILLEGAL_WITNESS", tw=zero_tw, dl=dl_str, detail="non-UTF-8 gate", consts=cfg_info["constants"], targets_declared=n_declared_targets)
     err, msg, gate_info = parse_and_audit_gate(gate_text, parsed_tla, cfg_info, spec_info, EXPLORE_MODE)
     if err:
-        return make_res("FAIL", err, tw=default_tw, dl=dl_str, detail=msg, consts=cfg_info["constants"])
+        return make_res("FAIL", err, tw=zero_tw, dl=dl_str, detail=msg, consts=cfg_info["constants"], targets_declared=n_declared_targets)
 
-    tw_str = gate_info["targets_witnessed_str"]
+    declared_witnessed_targets = set()
+    for _, wtgt in gate_info["witnesses"]:
+        if wtgt.startswith("INVARIANT:"):
+            declared_witnessed_targets.add(wtgt[len("INVARIANT:"):])
+        elif wtgt.startswith("PROPERTY:"):
+            declared_witnessed_targets.add(wtgt[len("PROPERTY:"):])
+    n_declared_witnessed = len(declared_witnessed_targets)
     uw_str = gate_info["unwitnessed_str"]
-    runs_meta = []
+    w_total = len(gate_info["witnesses"])
 
-    def exec_tlc_run(label, cfg_content, tla_content=None, check_vacuous=True):
+    def exec_tlc_run(label, cfg_content, stage="tlc_main", tla_content=None, check_vacuous=True):
         run_counter[0] += 1
         rdir = os.path.join(ev_model_dir, "run-%02d-%s" % (run_counter[0], label))
-        os.makedirs(rdir, exist_ok=True)
         run_iso = os.path.join(iso_dir, "exec_%02d" % run_counter[0])
-        os.makedirs(run_iso, exist_ok=True)
         meta_dir = os.path.join(run_iso, "meta")
         java_tmp = os.path.join(run_iso, "java_tmp")
-        os.makedirs(meta_dir, exist_ok=True)
-        os.makedirs(java_tmp, exist_ok=True)
         tla_f = os.path.join(run_iso, mod_name + ".tla")
         cfg_f = os.path.join(run_iso, mod_name + ".cfg")
-        with open(tla_f, "wb") as f:
-            f.write(tla_content.encode("utf-8") if tla_content is not None else tla_bytes)
-        with open(cfg_f, "w", encoding="utf-8") as f:
-            f.write(cfg_content)
+        try:
+            os.makedirs(rdir, exist_ok=True)
+            os.makedirs(run_iso, exist_ok=True)
+            os.makedirs(meta_dir, exist_ok=True)
+            os.makedirs(java_tmp, exist_ok=True)
+            with open(tla_f, "wb") as f:
+                f.write(tla_content.encode("utf-8") if tla_content is not None else tla_bytes)
+            with open(cfg_f, "w", encoding="utf-8") as f:
+                f.write(cfg_content)
+        except OSError as exc:
+            return {"io_err": "failed to prepare run evidence/workspace for %s (%s): %s" % (label, rdir, exc)}
 
         sany_rc, sany_el, sany_ov, sany_out = run_isolated_cmd(
-            [JAVA_BIN, "-Xmx2g", "-Djava.io.tmpdir=" + java_tmp, "-cp", JAR_PATH, "tla2sany.SANY", "-error-codes", mod_name + ".tla"],
+            [JAVA_BIN, "-Xmx" + MAX_HEAP, "-Djava.io.tmpdir=" + java_tmp, "-cp", JAR_PATH, "tla2sany.SANY", "-error-codes", mod_name + ".tla"],
             run_iso, SANY_TIMEOUT, run_iso,
         )
+        sany_ms = int(round(sany_el * 1000))
         sany_log = os.path.join(rdir, "sany.out")
-        with open(sany_log, "w", encoding="utf-8") as f:
-            f.write(sany_out)
+        try:
+            with open(sany_log, "w", encoding="utf-8") as f:
+                f.write(sany_out)
+        except OSError as exc:
+            return {"io_err": "failed to write SANY log %s: %s" % (sany_log, exc)}
         if sany_ov:
-            return {"verdict": "FAIL", "reason": "TLC_ERROR", "rc": sany_rc, "out_path": sany_log, "detail": "SANY output overflow"}
+            sres = {"verdict": "FAIL", "reason": "TLC_ERROR", "stage": "sany", "timed_out": False, "completed": False, "rc": sany_rc, "out_path": sany_log, "detail": "SANY output overflow", "sany_ms": sany_ms, "tlc_ms": 0, "wall_ms": sany_ms}
+            runs_meta.append({"label": label, "stage": "sany", "timed_out": False, "completed": False, "rc": sany_rc, "reason": "TLC_ERROR", "out_path": sany_log, "detail": sres["detail"], "sany_ms": sany_ms, "tlc_ms": 0, "wall_ms": sany_ms})
+            return sres
         if sany_rc == 124 or (sany_rc == 137 and sany_el >= SANY_TIMEOUT):
-            return {"verdict": "TIMEOUT", "reason": "TIMEOUT_BUDGET", "rc": sany_rc, "out_path": sany_log, "progress_hint": "SANY timed out"}
+            sres = {"verdict": "FAIL", "reason": "SANY_TIMEOUT", "stage": "sany", "timed_out": True, "completed": False, "rc": sany_rc, "out_path": sany_log, "detail": "SANY timed out after %ds" % SANY_TIMEOUT, "progress_hint": "SANY timed out", "sany_ms": sany_ms, "tlc_ms": 0, "wall_ms": sany_ms}
+            runs_meta.append({"label": label, "stage": "sany", "timed_out": True, "completed": False, "rc": sany_rc, "reason": "SANY_TIMEOUT", "out_path": sany_log, "detail": sres["detail"], "sany_ms": sany_ms, "tlc_ms": 0, "wall_ms": sany_ms})
+            return sres
         if sany_rc != 0:
-            return {"verdict": "FAIL", "reason": "SANY_ERROR", "rc": sany_rc, "out_path": sany_log}
+            sres = {"verdict": "FAIL", "reason": "SANY_ERROR", "stage": "sany", "timed_out": False, "completed": False, "rc": sany_rc, "out_path": sany_log, "detail": "SANY failed rc=%d" % sany_rc, "sany_ms": sany_ms, "tlc_ms": 0, "wall_ms": sany_ms}
+            runs_meta.append({"label": label, "stage": "sany", "timed_out": False, "completed": False, "rc": sany_rc, "reason": "SANY_ERROR", "out_path": sany_log, "detail": sres["detail"], "sany_ms": sany_ms, "tlc_ms": 0, "wall_ms": sany_ms})
+            return sres
 
         tlc_rc, tlc_el, tlc_ov, tlc_out = run_isolated_cmd(
-            [JAVA_BIN, "-Xmx2g", "-Djava.io.tmpdir=" + java_tmp, "-cp", JAR_PATH, "tlc2.TLC", "-tool", "-workers", "1", "-cleanup", "-metadir", meta_dir, "-config", cfg_f, mod_name],
+            [JAVA_BIN, "-Xmx" + MAX_HEAP, "-Djava.io.tmpdir=" + java_tmp, "-cp", JAR_PATH, "tlc2.TLC", "-tool", "-workers", str(TLC_WORKERS), "-cleanup", "-metadir", meta_dir, "-config", cfg_f, mod_name],
             run_iso, timeout_sec, run_iso,
         )
+        tlc_ms = int(round(tlc_el * 1000))
+        wall_ms = sany_ms + tlc_ms
         tlc_log = os.path.join(rdir, "tlc.out")
-        with open(tlc_log, "w", encoding="utf-8") as f:
-            f.write(tlc_out)
-        with open(os.path.join(rdir, "rc.txt"), "w", encoding="utf-8") as f:
-            f.write(str(tlc_rc) + "\n")
+        try:
+            with open(tlc_log, "w", encoding="utf-8") as f:
+                f.write(tlc_out)
+            with open(os.path.join(rdir, "rc.txt"), "w", encoding="utf-8") as f:
+                f.write(str(tlc_rc) + "\n")
+        except OSError as exc:
+            return {"io_err": "failed to write TLC log %s: %s" % (tlc_log, exc)}
 
+        timed_out = False
+        completed = False
         if tlc_ov:
             parsed = {"verdict": "FAIL", "reason": "TLC_ERROR", "detail": "TLC output > 50MB", "distinct": 0, "generated": 0, "depth": 0, "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0}
         elif tlc_rc == 124 or (tlc_rc == 137 and tlc_el >= timeout_sec):
-            ph = extract_progress_hint(tlc_out)
-            parsed = {"verdict": "TIMEOUT", "reason": "TIMEOUT_BUDGET", "detail": ("progress_hint: " + ph) if ph else "", "progress_hint": ph, "distinct": 0, "generated": 0, "depth": 0, "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0}
-            if ph:
-                print("TIMEOUT_PROGRESS %s: %s" % (mod_name, ph), file=sys.stderr)
+            timed_out = True
+            parsed = evaluate_tlc_timeout_output(tlc_out, mod_name=mod_name, emit_stderr=True)
         elif tlc_rc == 137 or tlc_rc < 0:
             parsed = {"verdict": "FAIL", "reason": "TLC_ERROR", "detail": "external kill or signal rc=%d" % tlc_rc, "distinct": 0, "generated": 0, "depth": 0, "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0}
         else:
             parsed = parse_tlc_tool_output(tlc_out, tlc_rc, check_vacuous=check_vacuous)
+            completed = (parsed.get("reason") != "OUTPUT_TAMPER")
 
+        parsed["stage"] = stage
+        parsed["timed_out"] = timed_out
+        parsed["completed"] = completed
         parsed["rc"] = tlc_rc
         parsed["out_path"] = tlc_log
-        runs_meta.append({"label": label, "rc": tlc_rc, "reason": parsed["reason"], "out_path": tlc_log})
+        parsed["sany_ms"] = sany_ms
+        parsed["tlc_ms"] = tlc_ms
+        parsed["wall_ms"] = wall_ms
+        runs_meta.append({
+            "label": label, "stage": stage, "timed_out": timed_out, "completed": completed,
+            "rc": tlc_rc, "reason": parsed["reason"],
+            "out_path": tlc_log, "detail": parsed.get("detail", ""),
+            "sany_ms": sany_ms, "tlc_ms": tlc_ms, "wall_ms": wall_ms,
+        })
         return parsed
 
     # Main run
-    main_res = exec_tlc_run("main", cfg_text)
+    main_res = exec_tlc_run("main", cfg_text, stage="tlc_main")
+    if "io_err" in main_res:
+        return {"usage_err": main_res["io_err"]}
     if main_res["verdict"] != "PASS":
         return make_res(
             main_res["verdict"], main_res["reason"],
             distinct=main_res.get("distinct", 0),
             generated=main_res.get("generated", 0),
             depth=main_res.get("depth", 0),
-            tw=tw_str, uw=uw_str, dl=dl_str, tlc_rc=main_res["rc"],
+            tw=zero_tw, uw=uw_str, dl=dl_str, tlc_rc=main_res["rc"],
             detail=main_res.get("detail", ""),
             progress_hint=main_res.get("progress_hint", ""),
             runs=runs_meta, consts=cfg_info["constants"],
+            targets_declared=n_declared_targets,
+            targets_declared_witnessed=n_declared_witnessed,
+            targets_actually_caught=0,
+            witness_caught_count=0,
+            witness_total_count=w_total,
         )
 
     main_dist = main_res["distinct"]
@@ -2047,40 +2578,63 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
         return make_res(
             "FAIL", "VACUOUS_STATES",
             distinct=main_dist, generated=main_gen, depth=main_depth,
-            tw=tw_str, uw=uw_str, dl=dl_str, tlc_rc=main_res["rc"],
+            tw=zero_tw, uw=uw_str, dl=dl_str, tlc_rc=main_res["rc"],
             detail="distinct %d < min_distinct %d" % (main_dist, min_distinct),
             runs=runs_meta, consts=cfg_info["constants"],
+            targets_declared=n_declared_targets,
+            targets_declared_witnessed=n_declared_witnessed,
+            targets_actually_caught=0,
+            witness_caught_count=0,
+            witness_total_count=w_total,
         )
 
     if EXPLORE_MODE:
         return make_res(
             "EXPLORED", "OK",
             distinct=main_dist, generated=main_gen, depth=main_depth,
-            witness="NA", tw=tw_str, uw=uw_str, reach="NA", dl=dl_str, tlc_rc=main_res["rc"],
+            witness="NA", tw="NA" if gate_text is None else zero_tw, uw=uw_str, reach="NA", dl=dl_str, tlc_rc=main_res["rc"],
             runs=runs_meta, consts=cfg_info["constants"],
+            targets_declared=n_declared_targets,
+            targets_declared_witnessed=n_declared_witnessed,
+            targets_actually_caught=0,
+            witness_caught_count=0,
+            witness_total_count=w_total,
         )
 
     # Witness runs with depth-of-defense cfg re-audit
-    w_total = len(gate_info["witnesses"])
     w_caught = 0
+    actual_caught_targets = set()
     for idx, (mval, target) in enumerate(gate_info["witnesses"], 1):
         only_prop = target[len("PROPERTY:"):] if target.startswith("PROPERTY:") else None
         w_cfg = write_cfg_from_info(cfg_info, mutation_override=mval, only_property=only_prop)
         safe_ok, safe_msg = verify_generated_cfg_safety(w_cfg, parsed_tla, cfg_info)
         if not safe_ok:
+            cur_tw = "%d/%d" % (len(actual_caught_targets), n_declared_targets)
             return make_res(
                 "FAIL", "ILLEGAL_WITNESS",
                 distinct=main_dist, generated=main_gen, depth=main_depth,
                 witness="%d/%d CAUGHT" % (w_caught, w_total),
-                tw=tw_str, uw=uw_str, reach="NA", dl=dl_str, tlc_rc=-1,
+                tw=cur_tw, uw=uw_str, reach="NA", dl=dl_str, tlc_rc=-1,
                 detail=safe_msg, runs=runs_meta, consts=cfg_info["constants"],
+                targets_declared=n_declared_targets,
+                targets_declared_witnessed=n_declared_witnessed,
+                targets_actually_caught=len(actual_caught_targets),
+                witness_caught_count=w_caught,
+                witness_total_count=w_total,
             )
 
-        w_res = exec_tlc_run("witness_%d" % idx, w_cfg, check_vacuous=False)
+        w_res = exec_tlc_run("witness_%d" % idx, w_cfg, stage="tlc_witness", check_vacuous=False)
+        if "io_err" in w_res:
+            return {"usage_err": w_res["io_err"]}
         caught = False
-        if target.startswith("INVARIANT:"):
+        # B1: Any timed-out, incomplete, or protocol-tampered subrun MUST NEVER count as a caught witness.
+        if (not w_res.get("completed", False)) or w_res.get("timed_out", False):
+            caught = False
+        elif target.startswith("INVARIANT:"):
             tname = target[len("INVARIANT:"):]
             caught = (w_res["reason"] == "VIOLATION_INVARIANT" and w_res.get("violated_name") == tname)
+            if caught:
+                actual_caught_targets.add(tname)
         elif target.startswith("PROPERTY:"):
             tname = target[len("PROPERTY:"):]
             caught = (
@@ -2088,6 +2642,8 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
                 and w_res.get("violated_name") == tname
                 and (w_res.get("has_2122") or w_res.get("has_2218"))
             )
+            if caught:
+                actual_caught_targets.add(tname)
         elif target == "DEADLOCK":
             caught = (
                 cfg_info["deadlock_check"]
@@ -2096,17 +2652,30 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
             )
 
         if not caught:
+            cur_tw = "%d/%d" % (len(actual_caught_targets), n_declared_targets)
+            sub_prefix = (
+                "incomplete/timed out during %s (not counted): " % w_res.get("stage", "tlc_witness")
+                if (w_res.get("timed_out", False) or not w_res.get("completed", False) or w_res["reason"] in ("TIMEOUT_BUDGET", "SANY_TIMEOUT"))
+                else ""
+            )
             return make_res(
                 "FAIL", "WITNESS_NOT_CAUGHT",
                 distinct=main_dist, generated=main_gen, depth=main_depth,
                 witness="%d/%d CAUGHT" % (w_caught, w_total),
-                tw=tw_str, uw=uw_str, reach="NA", dl=dl_str, tlc_rc=w_res["rc"],
-                detail="witness %s %s got %s (%s, frames=%d)" % (
-                    mval, target, w_res["reason"], w_res.get("violated_name", ""), w_res.get("state_frame_count", 0)
+                tw=cur_tw, uw=uw_str, reach="NA", dl=dl_str, tlc_rc=w_res["rc"],
+                detail="%switness %s %s got %s (%s, frames=%d)" % (
+                    sub_prefix, mval, target, w_res["reason"], w_res.get("violated_name", ""), w_res.get("state_frame_count", 0)
                 ),
                 runs=runs_meta, consts=cfg_info["constants"],
+                targets_declared=n_declared_targets,
+                targets_declared_witnessed=n_declared_witnessed,
+                targets_actually_caught=len(actual_caught_targets),
+                witness_caught_count=w_caught,
+                witness_total_count=w_total,
             )
         w_caught += 1
+
+    final_tw = "%d/%d" % (len(actual_caught_targets), n_declared_targets)
 
     # Reach runs (collision-free temp operator name inserted right before real footer_offset)
     r_total = len(gate_info["reaches"])
@@ -2138,19 +2707,42 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
                     "FAIL", "ILLEGAL_WITNESS",
                     distinct=main_dist, generated=main_gen, depth=main_depth,
                     witness="%d/%d CAUGHT" % (w_caught, w_total),
-                    tw=tw_str, uw=uw_str, reach="%d/%d" % (r_reached, r_total), dl=dl_str, tlc_rc=-1,
+                    tw=final_tw, uw=uw_str, reach="%d/%d" % (r_reached, r_total), dl=dl_str, tlc_rc=-1,
                     detail=safe_msg, runs=runs_meta, consts=cfg_info["constants"],
+                    targets_declared=n_declared_targets,
+                    targets_declared_witnessed=n_declared_witnessed,
+                    targets_actually_caught=len(actual_caught_targets),
+                    witness_caught_count=w_caught,
+                    witness_total_count=w_total,
                 )
-            r_res = exec_tlc_run("reach_%d_%s" % (idx, pred), r_cfg, tla_content=mod_tla, check_vacuous=False)
-            if r_res["reason"] != "VIOLATION_INVARIANT" or r_res.get("violated_name") != op_name:
+            r_res = exec_tlc_run("reach_%d_%s" % (idx, pred), r_cfg, stage="tlc_reach", tla_content=mod_tla, check_vacuous=False)
+            if "io_err" in r_res:
+                return {"usage_err": r_res["io_err"]}
+            # B1: Any timed-out, incomplete, or protocol-tampered subrun MUST NEVER count as reached.
+            if (
+                (not r_res.get("completed", False))
+                or r_res.get("timed_out", False)
+                or r_res["reason"] != "VIOLATION_INVARIANT"
+                or r_res.get("violated_name") != op_name
+            ):
+                sub_prefix = (
+                    "incomplete/timed out during %s (not counted, not proven unreachable): " % r_res.get("stage", "tlc_reach")
+                    if (r_res.get("timed_out", False) or not r_res.get("completed", False) or r_res["reason"] in ("TIMEOUT_BUDGET", "SANY_TIMEOUT"))
+                    else ""
+                )
                 return make_res(
                     "FAIL", "UNREACHED_ANTECEDENT",
                     distinct=main_dist, generated=main_gen, depth=main_depth,
                     witness="%d/%d CAUGHT" % (w_caught, w_total),
-                    tw=tw_str, uw=uw_str, reach="%d/%d" % (r_reached, r_total),
+                    tw=final_tw, uw=uw_str, reach="%d/%d" % (r_reached, r_total),
                     dl=dl_str, tlc_rc=r_res["rc"],
-                    detail="REACH %s not reached (got %s)" % (pred, r_res["reason"]),
+                    detail="%sREACH %s not reached (got %s)" % (sub_prefix, pred, r_res["reason"]),
                     runs=runs_meta, consts=cfg_info["constants"],
+                    targets_declared=n_declared_targets,
+                    targets_declared_witnessed=n_declared_witnessed,
+                    targets_actually_caught=len(actual_caught_targets),
+                    witness_caught_count=w_caught,
+                    witness_total_count=w_total,
                 )
             r_reached += 1
         reach_str = "%d/%d" % (r_reached, r_total)
@@ -2159,8 +2751,13 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore):
         "PASS", "OK",
         distinct=main_dist, generated=main_gen, depth=main_depth,
         witness="%d/%d CAUGHT" % (w_caught, w_total),
-        tw=tw_str, uw=uw_str, reach=reach_str, dl=dl_str, tlc_rc=main_res["rc"],
+        tw=final_tw, uw=uw_str, reach=reach_str, dl=dl_str, tlc_rc=main_res["rc"],
         runs=runs_meta, consts=cfg_info["constants"],
+        targets_declared=n_declared_targets,
+        targets_declared_witnessed=n_declared_witnessed,
+        targets_actually_caught=len(actual_caught_targets),
+        witness_caught_count=w_caught,
+        witness_total_count=w_total,
     )
 
 
@@ -2174,6 +2771,675 @@ def format_result_line(r):
         r["witness"], r["targets_witnessed"], r["unwitnessed"], r["reach"],
         r["deadlock_check"], r["min_distinct"], r["tlc_rc"], r["jre"], r["sha256"],
     )
+
+
+def run_v11_internal_checks():
+    """Run targeted v1.1 regression checks (overwrite isolation, bounded reads, stale JSON, SANY stage, timing/resources)."""
+    checks = []
+
+    def record(name, ok, detail=""):
+        checks.append((name, ok, detail))
+        print("SELFTEST_V11 %s match=%s%s" % (name, ok, (" detail=" + detail) if (not ok and detail) else ""))
+
+    tmp_root = os.path.join(WORK_TMP, "v11_checks_" + uuid.uuid4().hex[:6])
+    os.makedirs(tmp_root, exist_ok=True)
+    saved_explore = globals()["EXPLORE_MODE"]
+    globals()["EXPLORE_MODE"] = False
+
+    # 1) Same-name models and repeated runs produce unique non-overwriting evidence dirs & paths.
+    try:
+        d1 = os.path.join(tmp_root, "dup1")
+        d2 = os.path.join(tmp_root, "dup2")
+        os.makedirs(d1, exist_ok=True)
+        os.makedirs(d2, exist_ok=True)
+        simple_tla = (
+            "---- MODULE DupM ----\n"
+            "EXTENDS Naturals\n"
+            "CONSTANT Mutation\n"
+            "VARIABLE x\n"
+            "Init == x = 0\n"
+            "Next == x' = IF Mutation = \"M1\" THEN 5 ELSE IF x < 1 THEN x + 1 ELSE x\n"
+            "Inv == x <= 1\n"
+            "R1 == x = 1\n"
+            "====\n"
+        )
+        simple_cfg = 'CONSTANT Mutation = "None"\nINIT Init\nNEXT Next\nINVARIANT Inv\n'
+        simple_gate = 'WITNESS "M1" INVARIANT:Inv\nREACH R1\n'
+        for dd in (d1, d2):
+            with open(os.path.join(dd, "DupM.tla"), "w", encoding="utf-8") as f:
+                f.write(simple_tla)
+            with open(os.path.join(dd, "DupM.cfg"), "w", encoding="utf-8") as f:
+                f.write(simple_cfg)
+            with open(os.path.join(dd, "DupM.gate"), "w", encoding="utf-8") as f:
+                f.write(simple_gate)
+
+        r1 = evaluate_model(os.path.join(d1, "DupM.tla"), 30, 2, False, target_idx=1)
+        r2 = evaluate_model(os.path.join(d2, "DupM.tla"), 30, 2, False, target_idx=2)
+        p1 = set(x["out_path"] for x in r1["runs"])
+        p2 = set(x["out_path"] for x in r2["runs"])
+        ok_dup = (
+            r1["verdict"] == "PASS" and r2["verdict"] == "PASS"
+            and r1["out_dir"] != r2["out_dir"]
+            and len(p1 & p2) == 0
+            and all(os.path.isfile(p) for p in (p1 | p2))
+        )
+        record("non_overwrite_same_name", ok_dup, "dirs=%s,%s" % (r1.get("out_dir"), r2.get("out_dir")))
+
+        # Verify timing_ms, resources, stage, and target counts on passing run.
+        tm = r1.get("timing_ms", {})
+        res_m = r1.get("resources", {})
+        stages_ok = all(
+            x.get("stage") in ("sany", "tlc_main", "tlc_witness", "tlc_reach")
+            and isinstance(x.get("sany_ms"), int) and x["sany_ms"] >= 0
+            and isinstance(x.get("tlc_ms"), int) and x["tlc_ms"] >= 0
+            and isinstance(x.get("wall_ms"), int) and x["wall_ms"] >= 0
+            for x in r1["runs"]
+        )
+        ok_meta = (
+            res_m == {"workers": 1, "max_heap": "2g", "timeout_sec": 30}
+            and all(isinstance(tm.get(k), int) and tm[k] >= 0 for k in ("sany_total_ms", "tlc_main_ms", "tlc_subruns_ms", "total_ms"))
+            and stages_ok
+            and r1["targets_declared"] == 1
+            and r1["targets_declared_witnessed"] == 1
+            and r1["targets_actually_caught"] == 1
+            and r1["targets_witnessed"] == "1/1"
+        )
+        record("timing_resources_and_stage_schema", ok_meta, "timing=%s res=%s" % (tm, res_m))
+    except Exception as exc:
+        record("non_overwrite_same_name", False, str(exc))
+        record("timing_resources_and_stage_schema", False, str(exc))
+
+    # 2) Oversized .tla/.cfg/.gate & symlinks rejected before reading/copying.
+    try:
+        bd = os.path.join(tmp_root, "bounds")
+        os.makedirs(bd, exist_ok=True)
+        # Oversized .tla
+        big_tla = os.path.join(bd, "BigTla.tla")
+        with open(big_tla, "wb") as f:
+            f.write(b"x" * (MAX_TLA_BYTES + 1))
+        rb1 = evaluate_model(big_tla, 30, 2, False, target_idx=1)
+
+        # Oversized .cfg
+        with open(os.path.join(bd, "BigCfg.tla"), "w", encoding="utf-8") as f:
+            f.write("---- MODULE BigCfg ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == x = 0\n====\n")
+        with open(os.path.join(bd, "BigCfg.cfg"), "wb") as f:
+            f.write(b" " * (MAX_CFG_BYTES + 1))
+        rb2 = evaluate_model(os.path.join(bd, "BigCfg.tla"), 30, 2, False, target_idx=2)
+
+        # Oversized .gate
+        with open(os.path.join(bd, "BigGate.tla"), "w", encoding="utf-8") as f:
+            f.write("---- MODULE BigGate ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == x = 0\n====\n")
+        with open(os.path.join(bd, "BigGate.cfg"), "w", encoding="utf-8") as f:
+            f.write("INIT Init\nNEXT Next\nINVARIANT Inv\n")
+        with open(os.path.join(bd, "BigGate.gate"), "wb") as f:
+            f.write(b"#" * (MAX_GATE_BYTES + 1))
+        rb3 = evaluate_model(os.path.join(bd, "BigGate.tla"), 30, 2, False, target_idx=3)
+
+        # Symlinked .cfg and .gate
+        with open(os.path.join(bd, "SymCfg.tla"), "w", encoding="utf-8") as f:
+            f.write("---- MODULE SymCfg ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == x = 0\n====\n")
+        real_cfg = os.path.join(bd, "real.cfg")
+        with open(real_cfg, "w", encoding="utf-8") as f:
+            f.write("INIT Init\nNEXT Next\nINVARIANT Inv\n")
+        os.symlink(real_cfg, os.path.join(bd, "SymCfg.cfg"))
+        rb4 = evaluate_model(os.path.join(bd, "SymCfg.tla"), 30, 2, False, target_idx=4)
+
+        with open(os.path.join(bd, "SymGate.tla"), "w", encoding="utf-8") as f:
+            f.write("---- MODULE SymGate ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == x = 0\n====\n")
+        with open(os.path.join(bd, "SymGate.cfg"), "w", encoding="utf-8") as f:
+            f.write("INIT Init\nNEXT Next\nINVARIANT Inv\n")
+        real_gate = os.path.join(bd, "real.gate")
+        with open(real_gate, "w", encoding="utf-8") as f:
+            f.write("# ok\n")
+        os.symlink(real_gate, os.path.join(bd, "SymGate.gate"))
+        rb5 = evaluate_model(os.path.join(bd, "SymGate.tla"), 30, 2, False, target_idx=5)
+
+        ok_bounds = (
+            rb1["reason"] == "LINE_BUDGET"
+            and rb2["reason"] == "LINE_BUDGET"
+            and rb3["reason"] == "LINE_BUDGET"
+            and rb4["reason"] == "ILLEGAL_CFG"
+            and rb5["reason"] == "ILLEGAL_WITNESS"
+        )
+        record("bounded_input_and_symlink_reject", ok_bounds, "got=%s" % [rb1["reason"], rb2["reason"], rb3["reason"], rb4["reason"], rb5["reason"]])
+    except Exception as exc:
+        record("bounded_input_and_symlink_reject", False, str(exc))
+
+    # 3) Main failure must report targets_witnessed=0/N (not static declared count) and SANY failure records runs[*].stage=sany.
+    try:
+        sd = os.path.join(tmp_root, "sany_stage")
+        os.makedirs(sd, exist_ok=True)
+        with open(os.path.join(sd, "BadSany.tla"), "w", encoding="utf-8") as f:
+            f.write(
+                "---- MODULE BadSany ----\n"
+                "CONSTANT Mutation\n"
+                "VARIABLE x\n"
+                "Init == x = undefined_sym\n"
+                "Next == x' = IF Mutation = \"M1\" THEN 1 ELSE 0\n"
+                "Inv == x = 0\n"
+                "====\n"
+            )
+        with open(os.path.join(sd, "BadSany.cfg"), "w", encoding="utf-8") as f:
+            f.write('CONSTANT Mutation = "None"\nINIT Init\nNEXT Next\nINVARIANT Inv\n')
+        with open(os.path.join(sd, "BadSany.gate"), "w", encoding="utf-8") as f:
+            f.write('WITNESS "M1" INVARIANT:Inv\n')
+        rs = evaluate_model(os.path.join(sd, "BadSany.tla"), 30, 2, False, target_idx=1)
+        ok_sany = (
+            rs["verdict"] == "FAIL"
+            and rs["reason"] == "SANY_ERROR"
+            and rs["targets_declared"] == 1
+            and rs["targets_declared_witnessed"] == 1
+            and rs["targets_actually_caught"] == 0
+            and rs["targets_witnessed"] == "0/1"
+            and len(rs["runs"]) == 1
+            and rs["runs"][0]["stage"] == "sany"
+            and rs["runs"][0]["reason"] == "SANY_ERROR"
+        )
+        record("sany_failure_stage_and_honest_witness_count", ok_sany, "res=%s" % rs.get("runs"))
+    except Exception as exc:
+        record("sany_failure_stage_and_honest_witness_count", False, str(exc))
+
+    # 4) B3: Stale JSON handling, unrelated-file protection, collision rejection, empty --json, --out-dir regular file, readonly dir.
+    try:
+        # 4a) First succeed to own JSON, then fail (rc=2 missing target) -> same --json updated with error payload (no stale PASS!)
+        owned_json = os.path.join(tmp_root, "owned_out.json")
+        sub_out_dir = os.path.join(tmp_root, "sub_ev")
+        dup_tla = os.path.join(tmp_root, "dup1", "DupM.tla")
+        cp_ok = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", owned_json, "--out-dir", sub_out_dir, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        cp_fail = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", owned_json, "--out-dir", sub_out_dir, os.path.join(tmp_root, "nonexistent.tla")],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        updated_err = json.load(open(owned_json, "r", encoding="utf-8"))
+        ok_sf = (cp_ok.returncode == 0 and cp_fail.returncode == 2 and updated_err.get("status") == "error" and updated_err.get("rc") == 2)
+        record("b3_success_then_fail_no_stale_pass", ok_sf, "rc=%d,%d payload=%s" % (cp_ok.returncode, cp_fail.returncode, updated_err))
+
+        # 4b) Refuse to delete or overwrite unrelated pre-existing file
+        unrelated = os.path.join(tmp_root, "unrelated.txt")
+        with open(unrelated, "w", encoding="utf-8") as f:
+            f.write("KEEP_ME\n")
+        cp_unrel = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", unrelated, "--out-dir", sub_out_dir, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        ok_unrel = (cp_unrel.returncode == 2 and os.path.isfile(unrelated) and open(unrelated, encoding="utf-8").read() == "KEEP_ME\n")
+        record("b3_refuse_unrelated_existing_file", ok_unrel, "rc=%d" % cp_unrel.returncode)
+
+        # 4c) Refuse --json colliding with input .tla
+        cp_col = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", dup_tla, "--out-dir", sub_out_dir, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        ok_col = (cp_col.returncode == 2 and os.path.isfile(dup_tla) and "MODULE DupM" in open(dup_tla, encoding="utf-8").read())
+        record("b3_refuse_json_input_collision", ok_col, "rc=%d" % cp_col.returncode)
+
+        # 4d) Explicit empty --json "" and --out-dir as regular file -> rc=2
+        cp_empty = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", "", "--version"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        reg_out = os.path.join(tmp_root, "reg_file_out")
+        with open(reg_out, "w", encoding="utf-8") as f:
+            f.write("x")
+        cp_outreg = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--out-dir", reg_out, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        # 4e) Readonly parent directory for --json -> rc=2 with stale warning (best effort; root bypasses chmod)
+        ro_dir = os.path.join(tmp_root, "ro_dir")
+        os.makedirs(ro_dir, exist_ok=True)
+        ro_json = os.path.join(ro_dir, "out.json")
+        os.chmod(ro_dir, 0o555)
+        try:
+            cp_ro = subprocess.run(
+                ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", ro_json, "--out-dir", sub_out_dir, dup_tla],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+            )
+            ok_ro = (os.geteuid() == 0) or (cp_ro.returncode == 2 and "not writable" in cp_ro.stderr)
+        finally:
+            os.chmod(ro_dir, 0o755)
+        ok_misc = (cp_empty.returncode == 2 and cp_outreg.returncode == 2 and ok_ro)
+        record("b3_empty_json_outdir_file_and_readonly", ok_misc, "empty=%d outreg=%d ro=%s" % (cp_empty.returncode, cp_outreg.returncode, cp_ro.returncode))
+    except Exception as exc:
+        record("b3_success_then_fail_no_stale_pass", False, str(exc))
+        record("b3_refuse_unrelated_existing_file", False, str(exc))
+        record("b3_refuse_json_input_collision", False, str(exc))
+        record("b3_empty_json_outdir_file_and_readonly", False, str(exc))
+
+    # 5) Repeated CLI invocation against same --out-dir preserves both run subdirectories.
+    try:
+        rep_out_dir = os.path.join(tmp_root, "rep_ev")
+        rep_json1 = os.path.join(tmp_root, "rep1.json")
+        rep_json2 = os.path.join(tmp_root, "rep2.json")
+        dup_tla = os.path.join(tmp_root, "dup1", "DupM.tla")
+        cp1 = subprocess.run(["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", rep_json1, "--out-dir", rep_out_dir, dup_tla], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        cp2 = subprocess.run(["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", rep_json2, "--out-dir", rep_out_dir, dup_tla], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        j1 = json.load(open(rep_json1, "r", encoding="utf-8"))
+        j2 = json.load(open(rep_json2, "r", encoding="utf-8"))
+        ok_rep = (
+            cp1.returncode == 0 and cp2.returncode == 0
+            and j1["out_dir"] != j2["out_dir"]
+            and j1["results"][0]["out_dir"] != j2["results"][0]["out_dir"]
+            and os.path.isdir(j1["results"][0]["out_dir"])
+            and os.path.isdir(j2["results"][0]["out_dir"])
+        )
+        record("rerun_non_overwrite_cli", ok_rep, "rc=%d,%d" % (cp1.returncode, cp2.returncode))
+    except Exception as exc:
+        record("rerun_non_overwrite_cli", False, str(exc))
+
+    # 6) Simulated SANY timeout (rc=124) yields SANY_TIMEOUT (FAIL), never TIMEOUT_BUDGET.
+    try:
+        sd2 = os.path.join(tmp_root, "sany_timeout_sim")
+        os.makedirs(sd2, exist_ok=True)
+        with open(os.path.join(sd2, "StMock.tla"), "w", encoding="utf-8") as f:
+            f.write(
+                "---- MODULE StMock ----\n"
+                "CONSTANT Mutation\n"
+                "VARIABLE x\n"
+                "Init == x = 0\n"
+                "Next == x' = IF Mutation = \"M1\" THEN 1 ELSE 0\n"
+                "Inv == x = 0\n"
+                "====\n"
+            )
+        with open(os.path.join(sd2, "StMock.cfg"), "w", encoding="utf-8") as f:
+            f.write('CONSTANT Mutation = "None"\nINIT Init\nNEXT Next\nINVARIANT Inv\n')
+        with open(os.path.join(sd2, "StMock.gate"), "w", encoding="utf-8") as f:
+            f.write('WITNESS "M1" INVARIANT:Inv\n')
+        orig_run = globals()["run_isolated_cmd"]
+        def _mock_sany_timeout(cmd, cwd, timeout_sec, run_dir):
+            if "tla2sany.SANY" in cmd:
+                return (124, float(SANY_TIMEOUT), False, "mock sany timeout")
+            return orig_run(cmd, cwd, timeout_sec, run_dir)
+        globals()["run_isolated_cmd"] = _mock_sany_timeout
+        try:
+            rst = evaluate_model(os.path.join(sd2, "StMock.tla"), 30, 2, False, target_idx=1)
+        finally:
+            globals()["run_isolated_cmd"] = orig_run
+        ok_st = (
+            rst["verdict"] == "FAIL"
+            and rst["reason"] == "SANY_TIMEOUT"
+            and len(rst["runs"]) == 1
+            and rst["runs"][0]["stage"] == "sany"
+            and rst["runs"][0]["reason"] == "SANY_TIMEOUT"
+        )
+        record("sany_timeout_graded_fail_not_rc3", ok_st, "got=%s runs=%s" % (rst["reason"], rst["runs"]))
+
+        # 7) Simulated TLC timeout after emitting a violation frame yields FAIL (not TIMEOUT_BUDGET).
+        viol_after_timeout = (
+            "@!@!@STARTMSG 2262:0 @!@!@\nTLC2 Version 2026.12.16.022133 (rev: 7c00e6c)\n@!@!@ENDMSG 2262 @!@!@\n"
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting... (2026-12-22 01:00:00)\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2110:1 @!@!@\nInvariant Inv is violated.\n@!@!@ENDMSG 2110 @!@!@\n"
+            "@!@!@STARTMSG 2217:4 @!@!@\n1: <Initial predicate>\n"
+        )
+        def _mock_tlc_timeout_viol(cmd, cwd, timeout_sec, run_dir):
+            if "tlc2.TLC" in cmd:
+                return (124, float(timeout_sec), False, viol_after_timeout)
+            return orig_run(cmd, cwd, timeout_sec, run_dir)
+        globals()["run_isolated_cmd"] = _mock_tlc_timeout_viol
+        try:
+            rtv = evaluate_model(os.path.join(sd2, "StMock.tla"), 30, 2, False, target_idx=2)
+        finally:
+            globals()["run_isolated_cmd"] = orig_run
+        ok_tv = (
+            rtv["verdict"] == "FAIL"
+            and rtv["reason"] == "VIOLATION_INVARIANT"
+            and len(rtv["runs"]) == 1
+            and rtv["runs"][0]["stage"] == "tlc_main"
+            and rtv["runs"][0]["timed_out"] is True
+            and rtv["runs"][0]["completed"] is False
+        )
+        record("tlc_timeout_with_violation_graded_fail", ok_tv, "got=%s runs=%s" % (rtv["reason"], rtv["runs"]))
+
+        # 8) B1: WITNESS & REACH subruns timing out (with closed 2110 frame, empty rc=124, deadline rc=137) MUST FAIL and NEVER count!
+        sub_tla = os.path.join(sd2, "SubTo.tla")
+        with open(sub_tla, "w", encoding="utf-8") as f:
+            f.write(
+                "---- MODULE SubTo ----\n"
+                "EXTENDS Naturals\n"
+                "CONSTANT Mutation\n"
+                "VARIABLE x\n"
+                "Init == x = 0\n"
+                "Next == x' = IF Mutation = \"M1\" THEN 5 ELSE IF x < 1 THEN x + 1 ELSE x\n"
+                "Inv == x <= 1\n"
+                "R1 == x = 1\n"
+                "====\n"
+            )
+        with open(os.path.join(sd2, "SubTo.cfg"), "w", encoding="utf-8") as f:
+            f.write('CONSTANT Mutation = "None"\nINIT Init\nNEXT Next\nINVARIANT Inv\n')
+        with open(os.path.join(sd2, "SubTo.gate"), "w", encoding="utf-8") as f:
+            f.write('WITNESS "M1" INVARIANT:Inv\nREACH R1\n')
+        base_ok = evaluate_model(sub_tla, 30, 2, False, target_idx=3)
+        base_logs = [open(r["out_path"], encoding="utf-8").read() for r in base_ok["runs"]]
+        w_closed_2110 = base_logs[1][:base_logs[1].index("@!@!@ENDMSG 2110 @!@!@") + len("@!@!@ENDMSG 2110 @!@!@")] + "\n"
+        r_closed_2110 = base_logs[2][:base_logs[2].index("@!@!@ENDMSG 2110 @!@!@") + len("@!@!@ENDMSG 2110 @!@!@")] + "\n"
+
+        def _run_sub_case(target_slot, fake_rc, fake_out, t_idx):
+            cnt = [0]
+            def _mock(cmd, cwd, timeout_sec, run_dir):
+                if "tla2sany.SANY" in cmd:
+                    return (0, 0.05, False, "SANY ok")
+                k = cnt[0]
+                cnt[0] += 1
+                if k == target_slot:
+                    return (fake_rc, float(timeout_sec), False, fake_out)
+                return (0 if k == 0 else 12, 0.05, False, base_logs[k])
+            globals()["run_isolated_cmd"] = _mock
+            try:
+                return evaluate_model(sub_tla, 30, 2, False, target_idx=t_idx)
+            finally:
+                globals()["run_isolated_cmd"] = orig_run
+
+        w_to_2110 = _run_sub_case(1, 124, w_closed_2110, 4)
+        w_to_empty = _run_sub_case(1, 124, "", 5)
+        w_to_137 = _run_sub_case(1, 137, w_closed_2110, 6)
+        r_to_2110 = _run_sub_case(2, 124, r_closed_2110, 7)
+        r_to_empty = _run_sub_case(2, 124, "", 8)
+        r_to_137 = _run_sub_case(2, 137, r_closed_2110, 9)
+        ok_b1 = (
+            base_ok["verdict"] == "PASS"
+            and all(x["verdict"] == "FAIL" and x["reason"] == "WITNESS_NOT_CAUGHT" and x["witness_caught_count"] == 0 and x["targets_actually_caught"] == 0 for x in (w_to_2110, w_to_empty, w_to_137))
+            and all(x["verdict"] == "FAIL" and x["reason"] == "UNREACHED_ANTECEDENT" and x["reach"] == "0/1" for x in (r_to_2110, r_to_empty, r_to_137))
+        )
+        record("b1_subrun_timeouts_never_count_or_pass", ok_b1, "w=%s r=%s" % ([(x["verdict"], x["reason"], x["witness_caught_count"]) for x in (w_to_2110, w_to_empty, w_to_137)], [(x["verdict"], x["reason"], x["reach"]) for x in (r_to_2110, r_to_empty, r_to_137)]))
+
+        # 9) M4: exact 16384 B accepted boundary, .tla symlink rejected, and simulated inode identity change.
+        exact_dir = os.path.join(tmp_root, "m4_bounds")
+        os.makedirs(exact_dir, exist_ok=True)
+        exact_base = "---- MODULE Exact16 ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nInv == x = 0\n====\n"
+        pad_len = MAX_TLA_BYTES - len(exact_base.encode("utf-8"))
+        # Pad with multiple <= 200B comment lines to stay within MAX_TLA_LINE_BYTES and MAX_TLA_LINES.
+        chunks = []
+        rem = pad_len
+        while rem > 0:
+            line_cap = min(rem, 180)
+            if line_cap <= 4:
+                chunks.append(" " * line_cap)
+                rem -= line_cap
+            else:
+                chunks.append("(*" + ("a" * (line_cap - 5)) + "*)\n")
+                rem -= line_cap
+        exact_bytes = ("".join(chunks) + exact_base).encode("utf-8")
+        exact_p = os.path.join(exact_dir, "Exact16.tla")
+        with open(exact_p, "wb") as f:
+            f.write(exact_bytes)
+        st_ex, data_ex, sz_ex, _ = read_regular_file_bounded(exact_p, MAX_TLA_BYTES)
+        sym_tla = os.path.join(exact_dir, "SymTla.tla")
+        os.symlink(exact_p, sym_tla)
+        st_sym, _, _, _ = read_regular_file_bounded(sym_tla, MAX_TLA_BYTES)
+        fifo_p = os.path.join(exact_dir, "fifo.tla")
+        os.mkfifo(fifo_p)
+        st_fifo, _, _, _ = read_regular_file_bounded(fifo_p, MAX_TLA_BYTES)
+        # Simulated (st_dev, st_ino) identity change between lstat and fstat.
+        orig_fstat = os.fstat
+        def _fake_fstat(fd):
+            real_st = orig_fstat(fd)
+            class _FakeStat(object):
+                st_mode = real_st.st_mode
+                st_dev = real_st.st_dev
+                st_ino = real_st.st_ino + 1
+                st_size = real_st.st_size
+            return _FakeStat()
+        os.fstat = _fake_fstat
+        try:
+            st_idchg, _, _, _ = read_regular_file_bounded(exact_p, MAX_TLA_BYTES)
+        finally:
+            os.fstat = orig_fstat
+        ok_m4 = (len(exact_bytes) == MAX_TLA_BYTES and st_ex == "OK" and sz_ex == MAX_TLA_BYTES and st_sym == "SYMLINK" and st_fifo == "NOT_REGULAR" and st_idchg == "IDENTITY_CHANGED")
+        record("m4_exact_cap_symlink_and_fifo", ok_m4, "len=%d ex=%s sym=%s fifo=%s idchg=%s" % (len(exact_bytes), st_ex, st_sym, st_fifo, st_idchg))
+
+        # 10) B2 Round 3: LeaseLock main cuts containing 2193 / 2199 / 2186 x (rc=124, 137) -> all FAIL / TLC_FINISH_TIMEOUT.
+        lease_tla_p = os.path.join(SKILL_ROOT, "examples/lease_lock/LeaseLock.tla")
+        l_ok = evaluate_model(lease_tla_p, 30, 2, False, target_idx=10)
+        l_main_log = open(l_ok["runs"][0]["out_path"], encoding="utf-8").read()
+        cuts = []
+        for marker in ("@!@!@ENDMSG 2193 @!@!@", "@!@!@ENDMSG 2199 @!@!@", "@!@!@ENDMSG 2186 @!@!@"):
+            pos = l_main_log.index(marker) + len(marker)
+            cuts.append((marker, l_main_log[:pos] + "\n"))
+        b2_r3_ok = True
+        b2_r3_bad = []
+        for idx_c, (marker, cut_txt) in enumerate(cuts):
+            for frc in (124, 137):
+                def _mock_fin_to(cmd, cwd, timeout_sec, run_dir):
+                    if "tla2sany.SANY" in cmd:
+                        return (0, 0.05, False, "SANY ok")
+                    return (frc, float(timeout_sec), False, cut_txt)
+                globals()["run_isolated_cmd"] = _mock_fin_to
+                try:
+                    rf = evaluate_model(lease_tla_p, 30, 2, False, target_idx=20 + idx_c * 2 + (0 if frc == 124 else 1))
+                finally:
+                    globals()["run_isolated_cmd"] = orig_run
+                if not (rf["verdict"] == "FAIL" and rf["reason"] == "TLC_FINISH_TIMEOUT"):
+                    b2_r3_ok = False
+                    b2_r3_bad.append((marker, frc, rf["verdict"], rf["reason"]))
+        # Also verify genuine search progress (2269 / 2200) still yields TIMEOUT_BUDGET.
+        gen_2269 = (
+            "@!@!@STARTMSG 2262:0 @!@!@\nTLC2\n@!@!@ENDMSG 2262 @!@!@\n"
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2269:0 @!@!@\nComputed 256 initial states...\n@!@!@ENDMSG 2269 @!@!@\n"
+        )
+        p_gen = evaluate_tlc_timeout_output(gen_2269, emit_stderr=False)
+        if not (p_gen["verdict"] == "TIMEOUT" and p_gen["reason"] == "TIMEOUT_BUDGET"):
+            b2_r3_ok = False
+            b2_r3_bad.append(("2269_ctrl", 124, p_gen["verdict"], p_gen["reason"]))
+        record("b2_r3_finish_frames_timeout_not_rc3", b2_r3_ok, "bad=%s" % b2_r3_bad)
+
+        # 11) B3 Round 3: refuse overwriting historical authoritative <run_out_dir>/check_tla.json.
+        auth_ev_dir = os.path.join(tmp_root, "b3_r3_auth_ev")
+        fixed_copy = os.path.join(tmp_root, "b3_r3_fixed.json")
+        cp_auth1 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", fixed_copy, "--out-dir", auth_ev_dir, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        j_auth1 = json.load(open(fixed_copy, "r", encoding="utf-8"))
+        auth_file = j_auth1["authoritative_json"]
+        auth_sha_before = hashlib.sha256(open(auth_file, "rb").read()).hexdigest()
+        cp_auth2 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", auth_file, "--out-dir", auth_ev_dir, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        auth_sha_after = hashlib.sha256(open(auth_file, "rb").read()).hexdigest()
+        ok_auth_prot = (cp_auth1.returncode == 0 and cp_auth2.returncode == 2 and auth_sha_before == auth_sha_after)
+        record("b3_r3_protect_historical_authoritative_json", ok_auth_prot, "rc1=%d rc2=%d same_sha=%s" % (cp_auth1.returncode, cp_auth2.returncode, auth_sha_before == auth_sha_after))
+
+        # 12) B3 Round 3: PermissionError while creating run-01-main converges to rc=2 and updates fixed JSON.
+        perm_json = os.path.join(tmp_root, "b3_r3_perm_fixed.json")
+        perm_ev = os.path.join(tmp_root, "b3_r3_perm_ev")
+        cp_p1 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", perm_json, "--out-dir", perm_ev, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        perm_auth = json.load(open(perm_json, "r", encoding="utf-8"))["authoritative_json"]
+        perm_auth_sha_before = hashlib.sha256(open(perm_auth, "rb").read()).hexdigest()
+        # Trigger PermissionError inside evaluate_model's exec_tlc_run by mocking os.makedirs for run-01-main.
+        orig_makedirs = os.makedirs
+        def _deny_run01(path, mode=0o777, exist_ok=False):
+            if os.path.basename(path).startswith("run-01-"):
+                raise PermissionError(13, "Permission denied", path)
+            return orig_makedirs(path, mode=mode, exist_ok=exist_ok)
+        os.makedirs = _deny_run01
+        try:
+            r_perm = evaluate_model(dup_tla, 30, 2, False, target_idx=30)
+        finally:
+            os.makedirs = orig_makedirs
+        perm_auth_sha_after = hashlib.sha256(open(perm_auth, "rb").read()).hexdigest()
+        ok_perm = (
+            cp_p1.returncode == 0
+            and isinstance(r_perm, dict) and "usage_err" in r_perm
+            and "run-01-" in r_perm["usage_err"]
+            and perm_auth_sha_before == perm_auth_sha_after
+        )
+        record("b3_r3_subrun_permission_error_converges_rc2", ok_perm, "r_perm=%s" % r_perm)
+
+        # 13) B3 Round 3: missing toolchain/TLA_HOME early exit warns that --json is NOT from this run and preserves file.
+        tc_json = os.path.join(tmp_root, "b3_r3_tc_fixed.json")
+        tc_ev = os.path.join(tmp_root, "b3_r3_tc_ev")
+        cp_tc1 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", tc_json, "--out-dir", tc_ev, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        tc_auth = json.load(open(tc_json, "r", encoding="utf-8"))["authoritative_json"]
+        tc_auth_sha_before = hashlib.sha256(open(tc_auth, "rb").read()).hexdigest()
+        bad_env = dict(os.environ)
+        bad_env["TLA_HOME"] = os.path.join(tmp_root, "missing_tla_home")
+        cp_tc2 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", tc_json, "--out-dir", tc_ev, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=bad_env,
+        )
+        tc_auth_sha_after = hashlib.sha256(open(tc_auth, "rb").read()).hexdigest()
+        ok_tc = (
+            cp_tc1.returncode == 0
+            and cp_tc2.returncode == 2
+            and "NOT from this run" in cp_tc2.stderr
+            and tc_auth_sha_before == tc_auth_sha_after
+        )
+        # 14) B2 Round 4: unclosed finish frame headers (LeaseLock lines 30/31/34, plus line 29 + 2199/2186 start)
+        #     x (rc=124, 137) -> all FAIL / TLC_FINISH_TIMEOUT (never TIMEOUT_BUDGET); bad class/dup -> OUTPUT_TAMPER.
+        l_lines = l_main_log.splitlines()
+        unclosed_cases = [
+            ("2193_l30", "\n".join(l_lines[:30]) + "\n"),
+            ("2193_l31", "\n".join(l_lines[:31]) + "\n"),
+            ("2193_l34", "\n".join(l_lines[:34]) + "\n"),
+            ("2199_start", "\n".join(l_lines[:29]) + "\n@!@!@STARTMSG 2199:0 @!@!@\n4 states"),
+            ("2186_start", "\n".join(l_lines[:29]) + "\n@!@!@STARTMSG 2186:0 @!@!@\nFinished in"),
+        ]
+        b2_r4_ok = True
+        b2_r4_bad = []
+        for idx_u, (uname, utxt) in enumerate(unclosed_cases):
+            for frc in (124, 137):
+                def _mock_unclosed_fin(cmd, cwd, timeout_sec, run_dir):
+                    if "tla2sany.SANY" in cmd:
+                        return (0, 0.05, False, "SANY ok")
+                    return (frc, float(timeout_sec), False, utxt)
+                globals()["run_isolated_cmd"] = _mock_unclosed_fin
+                try:
+                    ru = evaluate_model(lease_tla_p, 30, 2, False, target_idx=40 + idx_u * 2 + (0 if frc == 124 else 1))
+                finally:
+                    globals()["run_isolated_cmd"] = orig_run
+                if not (ru["verdict"] == "FAIL" and ru["reason"] == "TLC_FINISH_TIMEOUT"):
+                    b2_r4_ok = False
+                    b2_r4_bad.append((uname, frc, ru["verdict"], ru["reason"]))
+        # Verify unclosed bad-class 2193:3 returns OUTPUT_TAMPER.
+        bad_cls_unclosed = "\n".join(l_lines[:29]) + "\n@!@!@STARTMSG 2193:3 @!@!@\n"
+        p_bc = evaluate_tlc_timeout_output(bad_cls_unclosed, emit_stderr=False)
+        if not (p_bc["verdict"] == "FAIL" and p_bc["reason"] == "OUTPUT_TAMPER"):
+            b2_r4_ok = False
+            b2_r4_bad.append(("2193_cls3", 124, p_bc["verdict"], p_bc["reason"]))
+        # Verify genuine progress controls (2269 / 2190 / 2200) still yield TIMEOUT_BUDGET.
+        for ctrl_code, ctrl_msg in (
+            (2269, "Computed 256 initial states..."),
+            (2190, "Finished computing initial states: 256 distinct states generated."),
+            (2200, "Progress(2): 500 states generated, 200 distinct states found, 10 states left on queue."),
+        ):
+            ctrl_txt = (
+                "@!@!@STARTMSG 2262:0 @!@!@\nTLC2\n@!@!@ENDMSG 2262 @!@!@\n"
+                "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+                "@!@!@STARTMSG %d:0 @!@!@\n%s\n@!@!@ENDMSG %d @!@!@\n" % (ctrl_code, ctrl_msg, ctrl_code)
+            )
+            p_ctrl = evaluate_tlc_timeout_output(ctrl_txt, emit_stderr=False)
+            if not (p_ctrl["verdict"] == "TIMEOUT" and p_ctrl["reason"] == "TIMEOUT_BUDGET"):
+                b2_r4_ok = False
+                b2_r4_bad.append(("ctrl_%d" % ctrl_code, 124, p_ctrl["verdict"], p_ctrl["reason"]))
+        record("b2_r4_unclosed_finish_frames_not_rc3", b2_r4_ok, "bad=%s" % b2_r4_bad)
+
+        # 15) B3 Round 4: Java checksum mismatch early exit returns rc=2, warns stale --json, preserves file.
+        java_bad_home = os.path.join(tmp_root, "bad_java_home")
+        os.makedirs(os.path.join(java_bad_home, "jre/bin"), exist_ok=True)
+        os.makedirs(os.path.join(java_bad_home, "jre/lib/server"), exist_ok=True)
+        real_tla_home = os.environ.get("TLA_HOME", os.path.expanduser("~/.local/share/tla"))
+        shutil.copyfile(os.path.join(real_tla_home, "tla2tools.jar"), os.path.join(java_bad_home, "tla2tools.jar"))
+        fake_java = os.path.join(java_bad_home, "jre/bin/java")
+        with open(fake_java, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho fake\n")
+        os.chmod(fake_java, 0o755)
+        with open(os.path.join(java_bad_home, "jre/lib/server/libjvm.so"), "wb") as f:
+            f.write(b"fake")
+        jar_sha_real = hashlib.sha256(open(os.path.join(java_bad_home, "tla2tools.jar"), "rb").read()).hexdigest()
+        with open(os.path.join(java_bad_home, "VERSIONS.txt"), "w", encoding="utf-8") as f:
+            f.write("TLA_JAR_SHA256=%s\nJAVA_BIN_SHA256=deadbeef\nLIBJVM_SHA256=deadbeef\n" % jar_sha_real)
+        jb_env = dict(os.environ)
+        jb_env["TLA_HOME"] = java_bad_home
+        jb_json = os.path.join(tmp_root, "b3_r4_jb_fixed.json")
+        jb_ev = os.path.join(tmp_root, "b3_r4_jb_ev")
+        cp_jb1 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", jb_json, "--out-dir", jb_ev, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        jb_sha_before = hashlib.sha256(open(jb_json, "rb").read()).hexdigest()
+        cp_jb2 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", jb_json, "--out-dir", jb_ev, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=jb_env,
+        )
+        jb_sha_after = hashlib.sha256(open(jb_json, "rb").read()).hexdigest()
+        ok_jb = (
+            cp_jb1.returncode == 0
+            and cp_jb2.returncode == 2
+            and "checksum mismatch" in cp_jb2.stderr
+            and "NOT from this run" in cp_jb2.stderr
+            and jb_sha_before == jb_sha_after
+        )
+        record("b3_r4_java_mismatch_warns_stale_json", ok_jb, "rc=%d stderr=%r" % (cp_jb2.returncode, cp_jb2.stderr[:240]))
+
+        # 16) B3 Round 4: model isolation workspace creation failure converges to CLI rc=2 and publishes error JSON.
+        iso_json = os.path.join(tmp_root, "b3_r4_iso_fixed.json")
+        iso_ev = os.path.join(tmp_root, "b3_r4_iso_ev")
+        ro_work = os.path.join(tmp_root, "ro_tmpdir")
+        os.makedirs(ro_work, exist_ok=True)
+        # First create a valid owned JSON so we confirm error JSON replaces stale PASS via CLI.
+        cp_iso1 = subprocess.run(
+            ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", iso_json, "--out-dir", iso_ev, dup_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        # Trigger OSError specifically inside evaluate_model isolation dir creation via monkeypatched os.makedirs.
+        orig_makedirs2 = os.makedirs
+        def _deny_iso(path, mode=0o777, exist_ok=False):
+            if os.path.basename(path).startswith("iso_"):
+                raise PermissionError(13, "Permission denied", path)
+            return orig_makedirs2(path, mode=mode, exist_ok=exist_ok)
+        os.makedirs = _deny_iso
+        try:
+            r_iso = evaluate_model(dup_tla, 30, 2, False, target_idx=60)
+        finally:
+            os.makedirs = orig_makedirs2
+        # Also test real CLI rc=2 via unwritable TMPDIR parent (when not root).
+        iso_bad_tmp = os.path.join(tmp_root, "no_write_tmp")
+        os.makedirs(iso_bad_tmp, exist_ok=True)
+        os.chmod(iso_bad_tmp, 0o555)
+        try:
+            env_iso = dict(os.environ)
+            env_iso["TMPDIR"] = iso_bad_tmp
+            cp_iso2 = subprocess.run(
+                ["bash", os.path.join(SCRIPT_DIR, "check_tla.sh"), "--json", iso_json, "--out-dir", iso_ev, dup_tla],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env_iso,
+            )
+            ok_iso_cli = (os.geteuid() == 0) or (cp_iso2.returncode == 2 and "NOT from this run" in cp_iso2.stderr)
+        finally:
+            os.chmod(iso_bad_tmp, 0o755)
+        ok_iso = (
+            cp_iso1.returncode == 0
+            and isinstance(r_iso, dict) and "usage_err" in r_iso
+            and "model isolation workspace" in r_iso["usage_err"]
+            and ok_iso_cli
+        )
+        record("b3_r4_iso_workspace_error_converges_rc2", ok_iso, "r_iso=%s cli_rc=%d" % (r_iso, cp_iso2.returncode))
+        record("b3_r3_missing_toolchain_warns_stale_json", ok_tc, "rc=%d stderr=%r" % (cp_tc2.returncode, cp_tc2.stderr[:200]))
+    except Exception as exc:
+        record("sany_timeout_graded_fail_not_rc3", False, str(exc))
+        record("tlc_timeout_with_violation_graded_fail", False, str(exc))
+        record("b1_subrun_timeouts_never_count_or_pass", False, str(exc))
+        record("m4_exact_cap_symlink_and_fifo", False, str(exc))
+        record("b2_r3_finish_frames_timeout_not_rc3", False, str(exc))
+        record("b3_r3_protect_historical_authoritative_json", False, str(exc))
+        record("b3_r3_subrun_permission_error_converges_rc2", False, str(exc))
+        record("b3_r3_missing_toolchain_warns_stale_json", False, str(exc))
+        record("b2_r4_unclosed_finish_frames_not_rc3", False, str(exc))
+        record("b3_r4_java_mismatch_warns_stale_json", False, str(exc))
+        record("b3_r4_iso_workspace_error_converges_rc2", False, str(exc))
+
+    globals()["EXPLORE_MODE"] = saved_explore
+    return checks
 
 
 def run_selftest():
@@ -2203,7 +3469,7 @@ def run_selftest():
         if nm in expected:
             print("FAIL: duplicate fixture name %s in EXPECTED.tsv" % nm, file=sys.stderr)
             return 1
-        if kind not in ("model", "parser"):
+        if kind not in ("model", "parser", "timeout_parser"):
             print("FAIL: bad kind %r for %s" % (kind, nm), file=sys.stderr)
             return 1
         expected[nm] = {
@@ -2232,29 +3498,33 @@ def run_selftest():
 
     all_ok = True
     results = []
-    counts = {"pass_explored": [0, 0], "model_fail_timeout": [0, 0], "parser": [0, 0]}
+    counts = {"pass_explored": [0, 0], "model_fail_timeout": [0, 0], "parser": [0, 0], "timeout_parser": [0, 0]}
     global EXPLORE_MODE
     saved_explore = EXPLORE_MODE
 
-    for nm in sorted(expected.keys()):
+    for idx_nm, nm in enumerate(sorted(expected.keys()), 1):
         spec = expected[nm]
         fdir = os.path.join(fix_root, nm)
-        if spec["kind"] == "parser":
-            counts["parser"][0] += 1
+        if spec["kind"] in ("parser", "timeout_parser"):
+            bucket = spec["kind"]
+            counts[bucket][0] += 1
             raw_p = os.path.join(fdir, "raw.out")
             rc_p = os.path.join(fdir, "rc.txt")
             if not (os.path.isfile(raw_p) and os.path.isfile(rc_p)):
-                print("FAIL: parser fixture %s missing raw.out or rc.txt" % nm, file=sys.stderr)
+                print("FAIL: %s fixture %s missing raw.out or rc.txt" % (bucket, nm), file=sys.stderr)
                 all_ok = False
                 continue
             with open(raw_p, "r", encoding="utf-8") as f:
                 raw_txt = f.read()
             with open(rc_p, "r", encoding="utf-8") as f:
                 rc_val = int(f.read().strip())
-            pr = parse_tlc_tool_output(raw_txt, rc_val)
+            if bucket == "timeout_parser":
+                pr = evaluate_tlc_timeout_output(raw_txt, mod_name=nm, emit_stderr=False)
+            else:
+                pr = parse_tlc_tool_output(raw_txt, rc_val)
             matched = (pr["verdict"] == spec["verdict"] and pr["reason"] == spec["reason"])
             if matched:
-                counts["parser"][1] += 1
+                counts[bucket][1] += 1
             else:
                 all_ok = False
             res_rec = {
@@ -2264,11 +3534,12 @@ def run_selftest():
                 "unwitnessed": "none", "reach": "NA", "deadlock_check": "NA",
                 "min_distinct": spec["min_distinct"], "tlc_rc": rc_val, "jre": JRE_STATUS,
                 "sha256": hashlib.sha256(raw_txt.encode("utf-8")).hexdigest(),
-                "detail": pr.get("detail", ""), "constants": {}, "runs": [],
+                "detail": pr.get("detail", ""), "progress_hint": pr.get("progress_hint", ""),
+                "constants": {}, "runs": [],
             }
             results.append(res_rec)
-            print("SELFTEST %s kind=parser match=%s got=(%s,%s) expected=(%s,%s)" % (
-                nm, matched, pr["verdict"], pr["reason"], spec["verdict"], spec["reason"]
+            print("SELFTEST %s kind=%s match=%s got=(%s,%s) expected=(%s,%s)" % (
+                nm, bucket, matched, pr["verdict"], pr["reason"], spec["verdict"], spec["reason"]
             ))
         else:
             bucket = "pass_explored" if spec["verdict"] in ("PASS", "EXPLORED") else "model_fail_timeout"
@@ -2283,7 +3554,7 @@ def run_selftest():
                     all_ok = False
                     continue
             EXPLORE_MODE = (spec["verdict"] == "EXPLORED")
-            r = evaluate_model(target_tla, spec["timeout"], spec["min_distinct"], EXPLORE_MODE)
+            r = evaluate_model(target_tla, spec["timeout"], spec["min_distinct"], EXPLORE_MODE, target_idx=idx_nm)
             if "usage_err" in r:
                 print("SELFTEST %s kind=model usage_err=%s" % (nm, r["usage_err"]))
                 all_ok = False
@@ -2299,64 +3570,127 @@ def run_selftest():
             ))
 
     EXPLORE_MODE = saved_explore
+    v11_checks = run_v11_internal_checks()
+    v11_passed = sum(1 for _, ok, _ in v11_checks if ok)
+    if v11_passed != len(v11_checks):
+        all_ok = False
+    counts["v11_checks"] = [len(v11_checks), v11_passed]
+
     if JSON_OUT:
         payload = {
             "tool": "check_tla.sh",
             "selftest": True,
+            "run_id": RUN_ID,
             "tla2tools_version": TLC_VER,
             "tla2tools_sha256": JAR_SHA256,
             "jre_version": JAVA_VER,
             "jre_status": JRE_STATUS,
-            "out_dir": OUT_DIR,
+            "out_dir": RUN_OUT_DIR,
+            "resources": {"workers": TLC_WORKERS, "max_heap": MAX_HEAP, "timeout_sec": DEFAULT_TIMEOUT},
             "all_matched": all_ok,
             "category_counts": counts,
             "results": results,
+            "v11_checks": [{"name": n, "passed": ok, "detail": d} for n, ok, d in v11_checks],
         }
-        with open(JSON_OUT, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, ensure_ascii=False)
+        jok, jerr = validate_json_out_path(JSON_OUT, [], OUT_DIR)
+        if not jok:
+            print("ERROR: %s" % jerr, file=sys.stderr)
+            publish_json_outputs(payload, JSON_OUT, False, [])
+            return 2
+        if not publish_json_outputs(payload, JSON_OUT, True, []):
+            return 2
     if EVIDENCE_AUTO:
-        print("EVIDENCE_DIR=%s" % OUT_DIR)
-    print("SELFTEST_CATEGORIES pass_explored=%d/%d model_fail_timeout=%d/%d parser=%d/%d" % (
+        print("EVIDENCE_DIR=%s" % RUN_OUT_DIR)
+    print("SELFTEST_CATEGORIES pass_explored=%d/%d model_fail_timeout=%d/%d parser=%d/%d timeout_parser=%d/%d v11_checks=%d/%d" % (
         counts["pass_explored"][1], counts["pass_explored"][0],
         counts["model_fail_timeout"][1], counts["model_fail_timeout"][0],
         counts["parser"][1], counts["parser"][0],
+        counts["timeout_parser"][1], counts["timeout_parser"][0],
+        v11_passed, len(v11_checks),
     ))
-    print("SELFTEST_SUMMARY total=%d passed=%s" % (len(expected), "YES" if all_ok else "NO"))
+    print("SELFTEST_SUMMARY total=%d passed=%s" % (len(expected) + len(v11_checks), "YES" if all_ok else "NO"))
     return 0 if all_ok else 1
 
 
 def main():
+    try:
+        os.makedirs(RUN_OUT_DIR, exist_ok=True)
+    except OSError as exc:
+        print("ERROR: failed to create run output directory %s: %s" % (RUN_OUT_DIR, exc), file=sys.stderr)
+        if JSON_OUT:
+            print("ERROR: previous --json file (if any) at %s is STALE and NOT from this run" % JSON_OUT, file=sys.stderr)
+        sys.exit(2)
+
     if SELFTEST_MODE:
         sys.exit(run_selftest())
 
     targets = sys.argv[1:]
+    protected_paths = list(targets)
+    json_validated = False
+
+    def fail_early(err_msg):
+        print("ERROR: %s" % err_msg, file=sys.stderr)
+        if JSON_OUT:
+            err_payload = {
+                "tool": "check_tla.sh",
+                "status": "error",
+                "rc": 2,
+                "run_id": RUN_ID,
+                "out_dir": RUN_OUT_DIR,
+                "error": err_msg,
+                "results": [],
+            }
+            if not json_validated:
+                ok_j, _ = validate_json_out_path(JSON_OUT, protected_paths, OUT_DIR)
+                publish_json_outputs(err_payload, JSON_OUT, ok_j, protected_paths)
+            else:
+                publish_json_outputs(err_payload, JSON_OUT, True, protected_paths)
+        sys.exit(2)
+
+    if JSON_SET and not JSON_OUT:
+        fail_early("--json path must not be empty")
+
     tla_files = []
     for t in targets:
         if os.path.islink(t):
-            print("ERROR: target cannot be a symlink: %s" % t, file=sys.stderr)
-            sys.exit(2)
+            fail_early("target cannot be a symlink: %s" % t)
         if os.path.isdir(t):
             tlas = sorted([f for f in os.listdir(t) if f.endswith(".tla")])
             if len(tlas) != 1:
-                print("ERROR: directory %s must contain exactly 1 .tla file (found %d)" % (t, len(tlas)), file=sys.stderr)
-                sys.exit(2)
-            tla_files.append(os.path.join(t, tlas[0]))
+                fail_early("directory %s must contain exactly 1 .tla file (found %d)" % (t, len(tlas)))
+            tf_path = os.path.join(t, tlas[0])
+            tla_files.append(tf_path)
+            protected_paths.append(tf_path)
         elif os.path.isfile(t):
             tla_files.append(t)
         else:
-            print("ERROR: target not found: %s" % t, file=sys.stderr)
+            fail_early("target not found: %s" % t)
+
+    for tf in tla_files:
+        td = os.path.dirname(os.path.abspath(tf))
+        bn = os.path.basename(tf)
+        if bn.endswith(".tla"):
+            mn = bn[:-4]
+            protected_paths.append(os.path.join(td, mn + ".cfg"))
+            protected_paths.append(os.path.join(td, mn + ".gate"))
+
+    if JSON_OUT:
+        jok, jerr = validate_json_out_path(JSON_OUT, protected_paths, OUT_DIR)
+        if not jok:
+            print("ERROR: %s" % jerr, file=sys.stderr)
+            print("ERROR: previous --json file (if any) at %s was NOT overwritten" % JSON_OUT, file=sys.stderr)
             sys.exit(2)
+        json_validated = True
 
     results = []
     has_fail = False
     has_timeout = False
     all_explored = True
 
-    for tf in tla_files:
-        r = evaluate_model(tf, DEFAULT_TIMEOUT, DEFAULT_MIN_DISTINCT, EXPLORE_MODE)
+    for target_idx, tf in enumerate(tla_files, 1):
+        r = evaluate_model(tf, DEFAULT_TIMEOUT, DEFAULT_MIN_DISTINCT, EXPLORE_MODE, target_idx=target_idx)
         if "usage_err" in r:
-            print("ERROR: %s" % r["usage_err"], file=sys.stderr)
-            sys.exit(2)
+            fail_early(r["usage_err"])
         results.append(r)
         print(format_result_line(r))
         if r["verdict"] == "FAIL":
@@ -2368,22 +3702,23 @@ def main():
         elif r["verdict"] != "EXPLORED":
             all_explored = False
 
-    if JSON_OUT:
-        payload = {
-            "tool": "check_tla.sh",
-            "explore": EXPLORE_MODE,
-            "tla2tools_version": TLC_VER,
-            "tla2tools_sha256": JAR_SHA256,
-            "jre_version": JAVA_VER,
-            "jre_status": JRE_STATUS,
-            "out_dir": OUT_DIR,
-            "results": results,
-        }
-        with open(JSON_OUT, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, ensure_ascii=False)
+    payload = {
+        "tool": "check_tla.sh",
+        "explore": EXPLORE_MODE,
+        "run_id": RUN_ID,
+        "tla2tools_version": TLC_VER,
+        "tla2tools_sha256": JAR_SHA256,
+        "jre_version": JAVA_VER,
+        "jre_status": JRE_STATUS,
+        "out_dir": RUN_OUT_DIR,
+        "resources": {"workers": TLC_WORKERS, "max_heap": MAX_HEAP, "timeout_sec": DEFAULT_TIMEOUT},
+        "results": results,
+    }
+    if not publish_json_outputs(payload, JSON_OUT, json_validated, protected_paths):
+        sys.exit(2)
 
     if EVIDENCE_AUTO:
-        print("EVIDENCE_DIR=%s" % OUT_DIR)
+        print("EVIDENCE_DIR=%s" % RUN_OUT_DIR)
 
     if has_fail:
         sys.exit(1)

@@ -2,4 +2,4 @@
 WITNESS "LateStartReopens" INVARIANT:StoppedSticky
 WITNESS "DoubleWorker" INVARIANT:WorkerBound
 WITNESS "NeverStops" PROPERTY:Terminates
-REACH StoppedWithLateExit
+REACH StoppedAfterRequest

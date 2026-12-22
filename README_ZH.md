@@ -8,18 +8,19 @@
 
 让 AI 直接写 TLA+ 跑裸 TLC，最常见两个坑：
 
-1. **假装通过（造假）**：空初态（0 状态 TLC 仍返回 `0`）、恒真重言式不变量、用 `CONSTRAINT` 裁剪掉反例、给崩溃动作加虚假公平性，或用 `Print()` 打印伪造通过输出。
+1. **假装通过（造假）**：空初态（0 状态 TLC 仍返回 `0`）、恒真重言式不变量、Bug-Flag 弱规格、用 `CONSTRAINT` 裁剪掉反例、给崩溃动作加虚假公平性，或用 `Print()` 打印伪造通过输出。
 2. **过度滥用**：明明差分穷举单测、性质测试（PBT）或基准测试就能更快更真验证的小问题，硬写一份慢又难对齐的 TLA+ 模型。
 
 `tla-formal-gate` 用两层机制同时解决：
 
 - **Q1–Q4 选路评估**：5 分钟内判断是否真的值得建模型，避免浪费时间与虚假安全感。
 - **防造假执行器（`scripts/check_tla.sh`）**：
-  - **受限子集静态审计**：注释/字符串外仅 ASCII、模块白名单、禁用 `Print`/`TLCSet`/`RandomElement` 等副作用算子、禁用 `CONSTRAINT`/`SYMMETRY`/`VIEW` 裁剪、严格单动作公平性约束；
-  - **TLC `-tool` 协议帧校验**：解析 v1.8.0 的 **74 个协议码**（含 35 个实测 `:cls` 类别），拦截 `0` 状态（`VACUOUS_STATES`）、受控重言警告（`2149`/`2253`/`2255`/`2258`）与篡改输出（`OUTPUT_TAMPER`）；
-  - **强制变异见证（`WITNESS`）**：每个 `INVARIANT`/`PROPERTY` 必须被 `.gate` 中的参数化 `Mutation` 分支真实打穿（且静态禁止 `Mutation` 泄漏进 `Init`/`REACH`/`PROPERTY`/公平性/有状态不变量）；
+  - **受限子集静态审计与 16 KB 读前硬限**：注释/字符串外仅 ASCII、模块白名单、禁用 `Print`/`TLCSet`/`RandomElement` 等副作用算子、禁用 `CONSTRAINT`/`SYMMETRY`/`VIEW` 裁剪、严格单动作公平性约束；读入 `.tla`/`.cfg`/`.gate` 前强制校验普通文件（拒符号链接/FIFO/特殊文件）与 `16384 B` 硬上限；
+  - **TLC `-tool` 协议帧校验**：解析 v1.8.0 的 **74 个协议码**（含 35 个实测 `:cls` 类别），严格校验生命周期/统计帧顺序与 `:cls` 类别，拦截 `0` 状态（`VACUOUS_STATES`）、受控重言警告（`2149`/`2253`/`2255`/`2258`）与篡改输出（`OUTPUT_TAMPER`）；
+  - **阶段化超时分级**：仅 `stage=tlc_main` 在 `2185:0` 后、`2193`/`2186` 前确有真实进展帧（`2269`/`2190`/`2200`，不含 `2199`）且无错误/违例/残帧/收尾帧时判 `TIMEOUT_BUDGET`（`rc=3`）；`SANY_TIMEOUT`、`TLC_STARTUP_TIMEOUT`、`TLC_FINISH_TIMEOUT`、子运行超时及任何错误/残帧均判 `FAIL`（`rc=1`）；
+  - **强制变异见证（`WITNESS`）与反弱规格规则**：每个 `INVARIANT`/`PROPERTY` 必须被 `.gate` 中的参数化 `Mutation` 分支真实打穿（且静态禁止 `Mutation` 泄漏进 `Init`/`REACH`/`PROPERTY`/公平性/有状态不变量）；核心谓词须依赖独立逻辑参照（多持有者逐对象观测、禁无条件短路），并经隔离删守卫回归探针验证精确命中目标违例；
   - **关键状态可达性（`REACH`）**：证明正常执行（`Mutation = "None"`）下关键前提真实可达；
-  - **73 例回归与防篡改测试集**：随时通过 `bash scripts/check_tla.sh --selftest` 全量复核。
+  - **104 项回归与防篡改自检**：84 例 `fixtures/`（`EXPECTED.tsv`）加内置 v1.1 专项校验，随时通过 `bash scripts/check_tla.sh --selftest` 全量复核。
 
 ## 30 秒上手
 
@@ -27,24 +28,24 @@
 # 1. 免 root 安装并校验工具链（默认 ~/.local/share/tla；已装则幂等秒过）
 bash scripts/install_toolchain.sh
 
-# 2. 示例 1：租约锁防旧释放误解锁（fencing token）
+# 2. 示例 1：租约锁防旧释放误解锁（独立参照 + fencing token + 同主重获检查）
 bash scripts/check_tla.sh examples/lease_lock/LeaseLock.tla
 
-# 3. 示例 2：同步卸载执行器 Shutdown 丢任务挂死 vs cancel-on-drop 修复
+# 3. 示例 2：同步卸载执行器 Shutdown 拆段关闭与并发第二关闭者
 bash scripts/check_tla.sh examples/executor_shutdown/ExecutorShutdown.tla
 
-# 4. 运行 73 例回归自检
+# 4. 运行 104 项回归自检
 bash scripts/check_tla.sh --selftest
 ```
 
-### 双反例实跑结果
+### 双反例实跑结果（v1.1.0）
 
 - **`LeaseLock`**（`rc=0`）：
-  `RESULT LeaseLock PASS reason=OK distinct=134 generated=265 depth=10 witness=2/2 CAUGHT targets_witnessed=2/2 unwitnessed=none reach=2/2 deadlock_check=on min_distinct=2 tlc_rc=0 jre=verified`
-  - 缺陷见证：`BlindRelease` 打穿 `NoForeignUnlock`；`NoTokenIncrement` 打穿 `NoStaleTokenGrant`。
+  `RESULT LeaseLock PASS reason=OK distinct=134 generated=265 depth=10 witness=3/3 CAUGHT targets_witnessed=2/2 unwitnessed=none reach=2/2 deadlock_check=on min_distinct=2 tlc_rc=0 jre=verified`
+  - 缺陷见证：`BlindRelease` 与 `IgnoreTokenCheck` 打穿 `NoForeignUnlock`；`NoTokenIncrement` 打穿 `NoStaleTokenGrant`。
 - **`ExecutorShutdown`**（`rc=0`）：
-  `RESULT ExecutorShutdown PASS reason=OK distinct=9 generated=18 depth=6 witness=2/2 CAUGHT targets_witnessed=2/2 unwitnessed=none reach=2/2 deadlock_check=on min_distinct=2 tlc_rc=0 jre=verified`
-  - 缺陷见证：`DropQueuedOnShutdown` 打穿 `NoLostWaiter`；`ForgetNotifyOnCancel` 打穿 `CallerAlwaysCompletes`。
+  `RESULT ExecutorShutdown PASS reason=OK distinct=15 generated=33 depth=7 witness=3/3 CAUGHT targets_witnessed=3/3 unwitnessed=none reach=3/3 deadlock_check=on min_distinct=2 tlc_rc=0 jre=verified`
+  - 缺陷见证：`DropQueuedOnShutdown` 打穿 `NoLostWaiter`；`SecondShutdownRaces` 打穿 `ShutdownReturnsAfterCancel`；`ForgetNotifyOnCancel` 打穿 `CallerAlwaysCompletes`。
 
 ## 安装 `SKILL.md` 到 AI Coding Agent
 
@@ -68,6 +69,7 @@ bash scripts/check_tla.sh --selftest
 | `TLA_ALLOW_SYSTEM_JAVA` | 否 | `0` | 设为 `1` 时允许复用系统 Java ≥ 17 |
 | `TLA_MIRROR_BASE_URL` | 否 | 空 | 可选镜像前缀（失败回退官方 Release） |
 
+- **唯一 `<run_id>` 防覆盖与原子 JSON**：证据写入 `<out_dir>/<run_id>/<mod>-<idx>/`，权威 JSON 经同目录原子 `os.replace` 写入 `<run_out_dir>/check_tla.json`（`--json` 前置路径冲突/软链校验，失败 `rc=2` 且不删旧文件），含 `resources`、`timing_ms` 与 `runs[*]` 明细；
 - 每次运行自动分配私有 `-Djava.io.tmpdir`（多 Agent 并发零冲突）；
 - `TIMEOUT_BUDGET`（`rc=3`）时自动将末条 `Progress(...)` 写入 JSON `progress_hint` 与 `stderr`；
 - 临时 `.tla`/`.cfg`/`.gate`/`MAPPING.md` 请放在业务仓库外，保持生产 PR 洁净。
@@ -75,4 +77,4 @@ bash scripts/check_tla.sh --selftest
 ## 跨平台支持与验证
 
 - 支持 Linux `x86_64`/`arm64` 与 macOS `arm64`/`x64`（SHA-256 锁定），自动兼容 `timeout`/`gtimeout`、`sha256sum`/`shasum -a 256`、`libjvm.so`/`libjvm.dylib`。
-- 本地验证清单见 [`CONTRIBUTING.md`](CONTRIBUTING.md)（脚本语法检查、工具链安装、73/73 自检、双示例、双模板与 74 码零差集核对）。
+- 本地验证清单见 [`CONTRIBUTING.md`](CONTRIBUTING.md)（脚本语法检查、工具链安装、104/104 自检、双示例、双模板与 74 码零差集核对）。

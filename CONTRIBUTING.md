@@ -23,7 +23,7 @@ Before opening a pull request, run all checks below:
 # 1. Shell syntax check
 bash -n scripts/check_tla.sh scripts/install_toolchain.sh
 
-# 2. Full 73-case regression & tamper-detection suite
+# 2. Full 104-check regression & tamper-detection suite (84 fixtures + built-in v1.1 checks)
 bash scripts/check_tla.sh --selftest
 
 # 3. Built-in examples
@@ -37,9 +37,9 @@ bash scripts/check_tla.sh templates/stateless_equiv.tla
 
 ## Adding a Regression Fixture
 
-1. Create a new directory under `fixtures/<fixture_name>/` matching the rule or parser edge case you want to protect (e.g., `fail_*`, `pass_*`, `explore_*`, or `parser_*`).
+1. Create a new directory under `fixtures/<fixture_name>/` matching the rule or parser edge case you want to protect (e.g., `fail_*`, `pass_*`, `explore_*`, `parser_*`, or `timeout_*`).
    - Model fixtures contain `<fixture_name>.tla`, `<fixture_name>.cfg`, and (unless testing `--explore`) `<fixture_name>.gate`.
-   - Parser fixtures contain raw `-tool` output and expected exit code fixtures following existing `fixtures/parser_*/` directories.
+   - Parser/timeout fixtures contain raw `-tool` output and expected exit code files following existing `fixtures/parser_*/` and `fixtures/timeout_*/` directories.
 2. Add the expected row to `fixtures/EXPECTED.tsv` (tab-separated columns matching existing rows).
 3. Run `bash scripts/check_tla.sh --selftest` and confirm the updated total passes cleanly.
 4. Keep each fixture minimal and focused on a single invariant, audit rule, or protocol edge case.

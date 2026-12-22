@@ -54,6 +54,9 @@ fail_witness_inject_eq	model	FAIL	ILLEGAL_WITNESS	2	30
 fail_witness_shallow_deadlock	model	FAIL	WITNESS_NOT_CAUGHT	2	30
 fail_witness_unrelated_deadlock	model	FAIL	WITNESS_NOT_CAUGHT	2	30
 fail_witness_weak_invariant	model	FAIL	WITNESS_NOT_CAUGHT	2	30
+parser_bad_frame_class	parser	FAIL	OUTPUT_TAMPER	2	30
+parser_bad_lifecycle_order	parser	FAIL	OUTPUT_TAMPER	2	30
+parser_bad_stats_order	parser	FAIL	OUTPUT_TAMPER	2	30
 parser_conflicting_stats	parser	FAIL	OUTPUT_TAMPER	2	30
 parser_double_success	parser	FAIL	OUTPUT_TAMPER	2	30
 parser_empty_init_trace	parser	FAIL	OUTPUT_TAMPER	2	30
@@ -64,6 +67,7 @@ parser_mixed_runs	parser	FAIL	OUTPUT_TAMPER	2	30
 parser_success_nonzero_rc	parser	FAIL	OUTPUT_TAMPER	2	30
 parser_success_with_error	parser	FAIL	OUTPUT_TAMPER	2	30
 parser_truncated	parser	FAIL	OUTPUT_TAMPER	2	30
+parser_wrong_violation_class	parser	FAIL	OUTPUT_TAMPER	2	30
 pass_comment_section_reach	model	PASS	OK	2	30
 pass_let_in_action	model	PASS	OK	2	30
 pass_lexical_edge	model	PASS	OK	2	30
@@ -72,3 +76,10 @@ pass_reach_collision_avoided	model	PASS	OK	2	30
 pass_single_state_universal	model	PASS	OK	1	30
 pass_stateful_eventloop	model	PASS	OK	2	30
 pass_stateless_ring_index	model	PASS	OK	2	30
+timeout_no_violation	timeout_parser	TIMEOUT	TIMEOUT_BUDGET	2	30
+timeout_empty_output	timeout_parser	FAIL	TLC_STARTUP_TIMEOUT	2	30
+timeout_mismatched_frame	timeout_parser	FAIL	OUTPUT_TAMPER	2	30
+timeout_startup_only	timeout_parser	FAIL	TLC_STARTUP_TIMEOUT	2	30
+timeout_unclosed_violation	timeout_parser	FAIL	TLC_ERROR	2	30
+timeout_with_deadlock_violation	timeout_parser	FAIL	DEADLOCK	2	30
+timeout_with_invariant_violation	timeout_parser	FAIL	VIOLATION_INVARIANT	2	30

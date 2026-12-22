@@ -10,7 +10,14 @@
   2. `2149`、`2253`、`2255`、`2258` 一律拒收（`TLC_WARNING_REJECTED`）；
   3. **表外未知码**：仅当 `cls=1` 或全程未出现 `2193` 时判 `OUTPUT_TAMPER`；表外 `cls=0/3/4` 帧在其余条件均满足时放行；
   4. 升级 `tla2tools.jar` 后必须重跑 `bash scripts/check_tla.sh --selftest` 并重新校准本表。
-- **判定优先级**：协议结构完整性 > 零态（`VACUOUS_STATES`） > 受控警告（`TLC_WARNING_REJECTED`） > 按出现顺序首个可归类错误帧（违反 / 死锁 / 配置 / SANY） > 其余 `TLC_ERROR`。
+- **判定优先级**：协议结构完整性（含关键生命周期帧类别与顺序：`2185:0` < `2193:0` < `2186:0`，且 `2185:0` < `2199:0` < `2186:0`；已实测决定性违例码 `2103/2107/2108/2110/2112/2114/2116/2132/2233/2272/3002` 严格校验 `cls=1` 且与 `2193` 互斥） > 零态（`VACUOUS_STATES`） > 受控警告（`TLC_WARNING_REJECTED`） > 按出现顺序首个可归类错误帧（违反 / 死锁 / 配置 / SANY） > 其余 `TLC_ERROR`。
+- **超时与阶段分级（v1.1 Round 2）**：
+  - `SANY_TIMEOUT`：前置 SANY 阶段超时（`stage=sany`），判 `FAIL`（`rc=1`），不得归入 `TIMEOUT_BUDGET`；
+  - **TLC 超时预扫**：TLC 超时分支在抽取 `progress_hint` 前先逐行扫描 `-tool` 协议帧：
+    - 一旦识别到已闭合的违例/错误帧（`2107/2110` → `VIOLATION_INVARIANT`、`2114` → `DEADLOCK`、`2112/2116` → `VIOLATION_TEMPORAL`、配置错误码 → `ILLEGAL_CFG`、`3002` → `SANY_ERROR`、受控警告 → `TLC_WARNING_REJECTED`、其他 `cls=1` 错误帧 → `TLC_ERROR`），立刻锁定不可降级并按 `FAIL` 返回；
+    - 一旦识别到**未闭合的错误/违例/警告帧头**（如截断在 `2110:1` 帧内）或**框架配对错误**，同样立刻锁定不可降级，分别判 `FAIL` / `TLC_ERROR` 或 `OUTPUT_TAMPER`（保留帧码与原文行号线索，不得当成完整见证或 `TIMEOUT_BUDGET`）；
+    - 仅当主 TLC 搜索（`stage=tlc_main`）无任何错误/违例/警告/篡改/收尾完成帧信号、在 `2185:0` 启动帧后且在 `2193`/`2186` 之前**确有真实搜索进展帧**（`2269:0` / `2190:0` / `2200:0`，**不含**最终统计 `2199:0`）时，才返回可申请降级的 `TIMEOUT_BUDGET`（`rc=3`）；空输出或仅启动无搜索进展超时判 `FAIL` / `TLC_STARTUP_TIMEOUT`（`rc=1`）；已见 `2193`/`2199`/`2186` 后收尾超时判 `FAIL` / `TLC_FINISH_TIMEOUT`（`rc=1`），生命周期帧重复或错序判 `OUTPUT_TAMPER`；
+  - **子运行（`tlc_witness`/`tlc_reach`）超时**：执行层显式传递 `timed_out=True` / `completed=False`，上层先否决任何未完成结果（即使超时前已输出完整 `2110` 帧也**绝不**计入命中），汇总保持 `FAIL`（`rc=1`）。
 
 ## 2. 完整 74 码对照表
 
