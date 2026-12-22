@@ -2,8 +2,8 @@
 # 本脚本为「受限子集词法/配置审计 + TLC 机器协议审计 + 参数化变异见证 + 关键前件可达性」的组合，
 # 是门禁通过的必要条件；完整证据另需 MAPPING.md 与人工/独立复核。
 # 用法:
-#   check_tla.sh [--timeout SEC] [--min-distinct N] [--json OUT.json] [--out-dir DIR] <Model.tla | dir> [...]
-#   check_tla.sh --explore [--timeout SEC] [--min-distinct N] [--json OUT.json] [--out-dir DIR] <Model.tla | dir> [...]
+#   check_tla.sh [--timeout SEC] [--min-distinct N] [--subject current_code|proposed_fix|design_spec] [--json OUT.json] [--out-dir DIR] <Model.tla | dir> [...]
+#   check_tla.sh --explore [--timeout SEC] [--min-distinct N] [--subject current_code|proposed_fix|design_spec] [--json OUT.json] [--out-dir DIR] <Model.tla | dir> [...]
 #   check_tla.sh --selftest [--json OUT.json] [--out-dir DIR]
 #   check_tla.sh --version
 #   环境变量: TLA_HOME(默认 ~/.local/share/tla), TLA_JAR(可选，覆盖 jar 路径，仍强制校验锁定 SHA-256), TLA_ALLOW_SYSTEM_JAVA=1
@@ -43,6 +43,8 @@ MIN_DISTINCT=2
 EXPLORE_MODE=0
 SELFTEST_MODE=0
 VERSION_MODE=0
+SUBJECT="unspecified"
+SUBJECT_SET=0
 JSON_OUT=""
 JSON_SET=0
 OUT_DIR=""
@@ -83,6 +85,38 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || usage_err "--min-distinct requires an argument"
       MIN_DISTINCT="$2"
       shift 2
+      ;;
+    --subject)
+      [ "$#" -ge 2 ] || usage_err "--subject requires an argument (current_code|proposed_fix|design_spec)"
+      if [ "$SUBJECT_SET" -eq 1 ]; then
+        usage_err "duplicate --subject option"
+      fi
+      case "$2" in
+        current_code|proposed_fix|design_spec)
+          SUBJECT="$2"
+          SUBJECT_SET=1
+          ;;
+        *)
+          usage_err "invalid --subject value: $2 (expected current_code|proposed_fix|design_spec)"
+          ;;
+      esac
+      shift 2
+      ;;
+    --subject=*)
+      val="${1#--subject=}"
+      if [ "$SUBJECT_SET" -eq 1 ]; then
+        usage_err "duplicate --subject option"
+      fi
+      case "$val" in
+        current_code|proposed_fix|design_spec)
+          SUBJECT="$val"
+          SUBJECT_SET=1
+          ;;
+        *)
+          usage_err "invalid --subject value: $val (expected current_code|proposed_fix|design_spec)"
+          ;;
+      esac
+      shift
       ;;
     --json)
       [ "$#" -ge 2 ] || usage_err "--json requires a path"
@@ -236,20 +270,9 @@ for cand_lib in \
   fi
 done
 
-if [ -n "$PREF_JAVA" ] && [ -n "$PREF_LIBJVM" ]; then
-  CUR_JAVA_SHA256="$(sha256_file "$PREF_JAVA")"
-  CUR_LIBJVM_SHA256="$(sha256_file "$PREF_LIBJVM")"
-  if [ -z "$REC_JAVA_SHA256" ] || [ "$CUR_JAVA_SHA256" != "$REC_JAVA_SHA256" ]; then
-    usage_err "installed JRE java binary checksum mismatch at $PREF_JAVA; run: bash $SCRIPT_DIR/install_toolchain.sh"
-  fi
-  if [ -n "$REC_LIBJVM_SHA256" ] && [ "$CUR_LIBJVM_SHA256" != "$REC_LIBJVM_SHA256" ]; then
-    usage_err "installed JRE libjvm checksum mismatch at $PREF_LIBJVM; run: bash $SCRIPT_DIR/install_toolchain.sh"
-  fi
-  JAVA_BIN="$PREF_JAVA"
-  JRE_STATUS="verified"
-elif [ "$REC_JAVA_MODE" = "system" ] && [ -n "$REC_SYS_JAVA" ]; then
-  # 受控系统 Java 模式（由 install_toolchain.sh --use-system-java 登记，仍要求 >= 17 与散列校验）
-  if [ ! -x "$REC_SYS_JAVA" ] || [ ! -f "$REC_SYS_JAVA" ] || [ -L "$REC_SYS_JAVA" ]; then
+if [ "$REC_JAVA_MODE" = "system" ]; then
+  # 受控系统 Java 模式：按 VERSIONS.txt 登记模式一致选用，绝不误捡残留捆绑 JRE，且强制要求 java/libjvm 摘要齐全
+  if [ -z "$REC_SYS_JAVA" ] || [ ! -x "$REC_SYS_JAVA" ] || [ ! -f "$REC_SYS_JAVA" ] || [ -L "$REC_SYS_JAVA" ]; then
     usage_err "registered system java missing or symlinked ($REC_SYS_JAVA); rerun install_toolchain.sh --use-system-java"
   fi
   SYS_MAJ="$(query_java_major "$REC_SYS_JAVA")"
@@ -258,27 +281,39 @@ elif [ "$REC_JAVA_MODE" = "system" ] && [ -n "$REC_SYS_JAVA" ]; then
   fi
   CUR_JAVA_SHA256="$(sha256_file "$REC_SYS_JAVA")"
   if [ -z "$REC_JAVA_SHA256" ] || [ "$CUR_JAVA_SHA256" != "$REC_JAVA_SHA256" ]; then
-    usage_err "registered system java checksum mismatch ($REC_SYS_JAVA); rerun install_toolchain.sh --use-system-java"
+    usage_err "registered system java checksum mismatch (or missing) ($REC_SYS_JAVA); rerun install_toolchain.sh --use-system-java"
   fi
-  if [ -n "$REC_LIBJVM_SHA256" ]; then
-    SYS_HOME="$(cd "$(dirname "$REC_SYS_JAVA")/.." && pwd)"
-    SYS_LIBJVM=""
-    for cand_lib in \
-      "$SYS_HOME/lib/server/libjvm.so" \
-      "$SYS_HOME/lib/server/libjvm.dylib" \
-      "$SYS_HOME/jre/lib/amd64/server/libjvm.so" \
-      "$SYS_HOME/jre/lib/aarch64/server/libjvm.so"; do
-      if [ -f "$cand_lib" ]; then
-        SYS_LIBJVM="$cand_lib"
-        break
-      fi
-    done
-    if [ -z "$SYS_LIBJVM" ] || [ "$(sha256_file "$SYS_LIBJVM")" != "$REC_LIBJVM_SHA256" ]; then
-      usage_err "registered system libjvm mismatch; rerun install_toolchain.sh --use-system-java"
+  if [ -z "$REC_LIBJVM_SHA256" ]; then
+    usage_err "registered system libjvm checksum mismatch (missing) in $VERSIONS_FILE; rerun install_toolchain.sh --use-system-java"
+  fi
+  SYS_HOME="$(cd "$(dirname "$REC_SYS_JAVA")/.." && pwd)"
+  SYS_LIBJVM=""
+  for cand_lib in \
+    "$SYS_HOME/lib/server/libjvm.so" \
+    "$SYS_HOME/lib/server/libjvm.dylib" \
+    "$SYS_HOME/jre/lib/amd64/server/libjvm.so" \
+    "$SYS_HOME/jre/lib/aarch64/server/libjvm.so"; do
+    if [ -f "$cand_lib" ]; then
+      SYS_LIBJVM="$cand_lib"
+      break
     fi
+  done
+  if [ -z "$SYS_LIBJVM" ] || [ "$(sha256_file "$SYS_LIBJVM")" != "$REC_LIBJVM_SHA256" ]; then
+    usage_err "registered system libjvm checksum mismatch (or missing); rerun install_toolchain.sh --use-system-java"
   fi
   JAVA_BIN="$REC_SYS_JAVA"
   JRE_STATUS="system-verified"
+elif [ -n "$PREF_JAVA" ] && [ -n "$PREF_LIBJVM" ]; then
+  CUR_JAVA_SHA256="$(sha256_file "$PREF_JAVA")"
+  CUR_LIBJVM_SHA256="$(sha256_file "$PREF_LIBJVM")"
+  if [ -z "$REC_JAVA_SHA256" ] || [ "$CUR_JAVA_SHA256" != "$REC_JAVA_SHA256" ]; then
+    usage_err "installed JRE java binary checksum mismatch (or missing) at $PREF_JAVA; run: bash $SCRIPT_DIR/install_toolchain.sh"
+  fi
+  if [ -z "$REC_LIBJVM_SHA256" ] || [ "$CUR_LIBJVM_SHA256" != "$REC_LIBJVM_SHA256" ]; then
+    usage_err "installed JRE libjvm checksum mismatch (or missing) at $PREF_LIBJVM; run: bash $SCRIPT_DIR/install_toolchain.sh"
+  fi
+  JAVA_BIN="$PREF_JAVA"
+  JRE_STATUS="verified"
 elif [ "${TLA_ALLOW_SYSTEM_JAVA:-0}" = "1" ]; then
   # 显式环境变量放行系统 Java >= 17（标记为 system-unverified 供审计区分）
   CAND_JAVA=""
@@ -371,10 +406,12 @@ export CHECK_TLA_TIMEOUT="$TIMEOUT_SEC"
 export CHECK_TLA_MIN_DISTINCT="$MIN_DISTINCT"
 export CHECK_TLA_EXPLORE="$EXPLORE_MODE"
 export CHECK_TLA_SELFTEST="$SELFTEST_MODE"
+export CHECK_TLA_SUBJECT="$SUBJECT"
 export CHECK_TLA_JSON_OUT="$JSON_OUT"
 
 python3 - "${TARGETS[@]}" <<'PY'
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -386,6 +423,8 @@ import sys
 import tempfile
 import time
 import uuid
+
+sys.dont_write_bytecode = True
 
 SCRIPT_DIR = os.environ["CHECK_TLA_SCRIPT_DIR"]
 SKILL_ROOT = os.environ["CHECK_TLA_SKILL_ROOT"]
@@ -403,8 +442,241 @@ DEFAULT_TIMEOUT = int(os.environ["CHECK_TLA_TIMEOUT"])
 DEFAULT_MIN_DISTINCT = int(os.environ["CHECK_TLA_MIN_DISTINCT"])
 EXPLORE_MODE = os.environ["CHECK_TLA_EXPLORE"] == "1"
 SELFTEST_MODE = os.environ["CHECK_TLA_SELFTEST"] == "1"
+SUBJECT = os.environ.get("CHECK_TLA_SUBJECT", "unspecified")
 JSON_OUT = os.environ["CHECK_TLA_JSON_OUT"]
 JSON_SET = os.environ.get("CHECK_TLA_JSON_SET", "0") == "1"
+
+
+def _load_ce_helper():
+    helper_path = os.path.join(os.path.realpath(SCRIPT_DIR), "ce_summary.py")
+    if not os.path.isfile(helper_path) or os.path.islink(helper_path):
+        return (None, "helper_missing")
+    try:
+        spec = importlib.util.spec_from_file_location("_tla_gate_ce_summary", helper_path)
+        if spec is None or spec.loader is None:
+            return (None, "helper_spec_failed")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if not hasattr(mod, "summarize_counterexample"):
+            return (None, "helper_api_missing")
+        return (mod, "")
+    except Exception as exc:
+        return (None, "helper_load_error:%s" % type(exc).__name__)
+
+
+_CE_HELPER, _CE_LOAD_ERR = _load_ce_helper()
+_CE_BUDGET_BOX = [131072]
+_CE_MAX_SINGLE_BYTES = 16384
+_CE_MAX_TOTAL_BYTES = 131072
+VIOLATION_SIGNAL_CODES = set([2107, 2108, 2110, 2112, 2114, 2116])
+
+
+def _ce_encoded_size(summary, indent_level=0):
+    if _CE_HELPER is not None and hasattr(_CE_HELPER, "summary_byte_size"):
+        try:
+            return int(_CE_HELPER.summary_byte_size(summary, indent_level=indent_level))
+        except TypeError:
+            pass
+    raw = json.dumps(summary, indent=2, ensure_ascii=False)
+    if indent_level > 0:
+        pad = " " * indent_level
+        lines = raw.splitlines()
+        raw = "\n".join([lines[0]] + [pad + ln for ln in lines[1:]])
+    return len(raw.encode("utf-8"))
+
+
+def _make_ce_summary(ce_ctx, out_path="", budget_box=None, indent_level=6):
+    if _CE_HELPER is None:
+        return {
+            "parse_status": "fallback_raw",
+            "reason": _CE_LOAD_ERR or "helper_unavailable",
+            "out_path": str(out_path or ""),
+        }
+    bbox = budget_box if budget_box is not None else _CE_BUDGET_BOX
+    try:
+        s = _CE_HELPER.summarize_counterexample(ce_ctx, out_path=out_path, remaining_budget=min(_CE_MAX_SINGLE_BYTES, bbox[0]))
+        if isinstance(s, dict):
+            sz = _ce_encoded_size(s, indent_level=indent_level)
+            if s.get("parse_status") == "ok" and sz > _CE_MAX_SINGLE_BYTES:
+                s = {"parse_status": "fallback_raw", "reason": "summary_size_exceeded:%d>%d" % (sz, _CE_MAX_SINGLE_BYTES), "out_path": str(out_path or "")}
+                sz = _ce_encoded_size(s, indent_level=indent_level)
+            if budget_box is not None and s.get("parse_status") == "ok":
+                bbox[0] = max(0, bbox[0] - sz)
+            return s
+        return {"parse_status": "fallback_raw", "reason": "invalid_helper_return", "out_path": str(out_path or "")}
+    except Exception as exc:
+        return {
+            "parse_status": "fallback_raw",
+            "reason": "helper_call_error:%s" % type(exc).__name__,
+            "out_path": str(out_path or ""),
+        }
+
+
+def enforce_ce_summary_budget(model_results, total_cap=_CE_MAX_TOTAL_BYTES):
+    """Exact indent=2 accounting across EVERY counterexample_summary occurrence (main x2 + subruns + fallbacks).
+
+    Prioritizes tlc_main summaries over witness/reach subruns; downgrades overflowed items to fallback_raw.
+    Returns (used_bytes, kept_ok, downgraded).
+    """
+    fb_proto = lambda op: {"parse_status": "fallback_raw", "reason": "summary_budget_exceeded", "out_path": str(op or "")}
+
+    main_items = []
+    sub_items = []
+    for mr in model_results:
+        top_ce = mr.get("counterexample_summary")
+        main_run_ref = None
+        for rn in mr.get("runs", []):
+            if "counterexample_summary" not in rn:
+                continue
+            if rn.get("stage") == "tlc_main" and main_run_ref is None:
+                main_run_ref = rn
+            else:
+                sub_items.append((rn, rn["counterexample_summary"].get("out_path", rn.get("out_path", ""))))
+        if top_ce is not None or main_run_ref is not None:
+            op = (top_ce or main_run_ref["counterexample_summary"]).get("out_path", "")
+            main_items.append((mr, main_run_ref, op))
+
+    # Reserve exact byte sizes:
+    # - ok items reserve the lightweight fallback size they can downgrade to
+    # - already-fallback items reserve their ACTUAL serialized size (never underestimated)
+    used = 0
+    kept_ok = 0
+    downgraded = 0
+    omitted_sub = 0
+
+    def _item_cost(obj, lvl):
+        return _ce_encoded_size(obj, lvl) if obj is not None else 0
+
+    main_reserve = []
+    for mr, mrun, op in main_items:
+        s_top = mr.get("counterexample_summary") if "counterexample_summary" in mr else None
+        s_run = mrun["counterexample_summary"] if mrun is not None else None
+        cur_s = s_top if s_top is not None else s_run
+        if cur_s is not None and cur_s.get("parse_status") == "ok":
+            fb = fb_proto(op)
+            c = (_item_cost(fb, 6) if s_top is not None else 0) + (_item_cost(fb, 10) if s_run is not None else 0)
+        else:
+            c = (_item_cost(s_top, 6) if s_top is not None else 0) + (_item_cost(s_run, 10) if s_run is not None else 0)
+        main_reserve.append(c)
+
+    sub_reserve = []
+    for rn, op in sub_items:
+        s_obj = rn["counterexample_summary"]
+        if s_obj.get("parse_status") == "ok":
+            sub_reserve.append(_item_cost(fb_proto(op), 10))
+        else:
+            sub_reserve.append(_item_cost(s_obj, 10))
+
+    reserved_total = sum(main_reserve) + sum(sub_reserve)
+
+    # Pass 1: main runs (highest priority); enforce single-summary cap against MAX indent depth across placements.
+    for idx, (mr, mrun, op) in enumerate(main_items):
+        res_cost = main_reserve[idx]
+        reserved_total -= res_cost
+        s_top = mr.get("counterexample_summary") if "counterexample_summary" in mr else None
+        s_run = mrun["counterexample_summary"] if mrun is not None else None
+        s_obj = s_top if s_top is not None else s_run
+        if s_obj is None:
+            continue
+        if s_obj.get("parse_status") == "ok":
+            actual_cost = (_item_cost(s_top, 6) if s_top is not None else 0) + (_item_cost(s_run, 10) if s_run is not None else 0)
+            max_single = max(_item_cost(s_top, 6) if s_top is not None else 0, _item_cost(s_run, 10) if s_run is not None else 0)
+            if max_single <= _CE_MAX_SINGLE_BYTES and used + actual_cost + reserved_total <= total_cap:
+                used += actual_cost
+                kept_ok += 1
+            else:
+                fb = fb_proto(op)
+                if s_top is not None:
+                    mr["counterexample_summary"] = fb
+                if s_run is not None:
+                    mrun["counterexample_summary"] = dict(fb)
+                used += res_cost
+                downgraded += 1
+        else:
+            used += res_cost
+
+    # Pass 2: subrun witness/reach summaries
+    for idx, (rn, op) in enumerate(sub_items):
+        res_cost = sub_reserve[idx]
+        reserved_total -= res_cost
+        s_obj = rn["counterexample_summary"]
+        if s_obj.get("parse_status") == "ok":
+            actual_cost = _item_cost(s_obj, 10)
+            if actual_cost <= _CE_MAX_SINGLE_BYTES and used + actual_cost + reserved_total <= total_cap:
+                used += actual_cost
+                kept_ok += 1
+            else:
+                rn["counterexample_summary"] = fb_proto(op)
+                used += _item_cost(rn["counterexample_summary"], 10)
+                downgraded += 1
+        else:
+            used += res_cost
+
+    # Pass 3: if even fallback objects push total over total_cap, drop subrun counterexample_summary
+    # (preserving runs[*].out_path) largest-first until within budget.
+    if used > total_cap:
+        drop_cands = []
+        for rn, _ in sub_items:
+            if "counterexample_summary" in rn:
+                drop_cands.append((_item_cost(rn["counterexample_summary"], 10), rn))
+        drop_cands.sort(key=lambda x: x[0], reverse=True)
+        for sz, rn in drop_cands:
+            if used <= total_cap:
+                break
+            rn.pop("counterexample_summary", None)
+            used = max(0, used - sz)
+            omitted_sub += 1
+
+    return (used, kept_ok, downgraded)
+
+
+def _detect_main_violation_signal(main_res):
+    if not isinstance(main_res, dict):
+        return False
+    return bool(main_res.get("has_violation_signal", False))
+
+
+def _build_top_audit_summary(mode_str, eval_rc, model_results, jre_status_val=None, subject_val=None):
+    jre_v = JRE_STATUS if jre_status_val is None else jre_status_val
+    subj_v = SUBJECT if subject_val is None else subject_val
+    total = len(model_results)
+    passed = sum(1 for r in model_results if r.get("verdict") == "PASS")
+    failed = sum(1 for r in model_results if r.get("verdict") == "FAIL")
+    timed_out = sum(1 for r in model_results if r.get("verdict") == "TIMEOUT")
+    explored = sum(1 for r in model_results if r.get("verdict") == "EXPLORED")
+    all_passed = (mode_str == "formal" and total > 0 and passed == total)
+    has_viol = (
+        False
+        if mode_str == "selftest"
+        else any(((r.get("audit_summary") or {}).get("main_has_violation_signal") is True) for r in model_results)
+    )
+    all_mut_clean = (
+        total > 0 and all(((r.get("audit_summary") or {}).get("main_mutation_clean") is True) for r in model_results)
+    )
+    eligible = (
+        mode_str == "formal"
+        and subj_v == "current_code"
+        and eval_rc == 0
+        and all_passed
+        and jre_v == "verified"
+        and (not has_viol)
+        and all_mut_clean
+    )
+    return {
+        "schema_version": 1,
+        "mode": mode_str,
+        "subject": subj_v,
+        "run_id": RUN_ID,
+        "evaluation_rc": eval_rc,
+        "models_total": total,
+        "models_passed": passed,
+        "models_failed": failed,
+        "models_timeout": timed_out,
+        "models_explored": explored,
+        "all_passed": all_passed,
+        "has_violation_signal": has_viol,
+        "eligible_for_formal_gate": eligible,
+    }
 
 MAX_TLA_LINES = 250
 MAX_TLA_BYTES = 16384
@@ -1690,7 +1962,7 @@ def parse_and_audit_gate(gate_text, parsed_tla, cfg_info, spec_info, explore):
     })
 
 
-def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
+def parse_tlc_tool_output(raw_text, rc, check_vacuous=True, include_ce_ctx=False):
     if len(raw_text.encode("utf-8", "replace")) > MAX_TLC_OUT_BYTES:
         return {"verdict": "FAIL", "reason": "TLC_ERROR", "detail": "output exceeded 50MB"}
 
@@ -1699,6 +1971,7 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
     frames = []
     in_sany = False
     saw_sany_start = False
+    has_violation_signal = False
 
     for lineno, line in enumerate(lines, 1):
         m_start = re.match(r"^@!@!@STARTMSG (\d+):(\d+) @!@!@$", line)
@@ -1706,17 +1979,19 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
         if m_start:
             code = int(m_start.group(1))
             cls = int(m_start.group(2))
+            if code in VIOLATION_SIGNAL_CODES:
+                has_violation_signal = True
             if code == 2219:
                 in_sany = False
-            stack.append({"code": code, "cls": cls, "lines": []})
+            stack.append({"code": code, "cls": cls, "start_line": lineno, "lines": []})
         elif m_end:
             code = int(m_end.group(1))
             if not stack or stack[-1]["code"] != code:
-                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "mismatched ENDMSG %d at line %d" % (code, lineno)}
+                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "mismatched ENDMSG %d at line %d" % (code, lineno), "has_violation_signal": has_violation_signal}
             fr = stack.pop()
             fr["text"] = "\n".join(fr["lines"])
             if "@!@!@" in fr["text"]:
-                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "protocol marker inside frame %d" % code}
+                return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "protocol marker inside frame %d" % code, "has_violation_signal": has_violation_signal}
             frames.append(fr)
             if code == 2220 and not saw_sany_start:
                 in_sany = True
@@ -1727,14 +2002,14 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
             if line.strip():
                 if in_sany:
                     if "@!@!@" in line:
-                        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "marker injection in SANY block"}
+                        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "marker injection in SANY block", "has_violation_signal": has_violation_signal}
                 else:
-                    return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "non-whitespace outside frames at line %d" % lineno}
+                    return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "non-whitespace outside frames at line %d" % lineno, "has_violation_signal": has_violation_signal}
 
     if stack:
-        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "unclosed STARTMSG frame %d" % stack[-1]["code"]}
+        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "unclosed STARTMSG frame %d" % stack[-1]["code"], "has_violation_signal": has_violation_signal}
     if not frames:
-        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "no -tool frames found"}
+        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "no -tool frames found", "has_violation_signal": has_violation_signal}
 
     distinct = 0
     generated = 0
@@ -1853,11 +2128,14 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
             "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0,
         }
 
+    has_violation_signal = has_violation_signal or any(fr["code"] in VIOLATION_SIGNAL_CODES for fr in frames)
+
     if rejected_warn_frames:
         return {
             "verdict": "FAIL", "reason": "TLC_WARNING_REJECTED",
             "distinct": distinct, "generated": generated, "depth": depth,
             "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0,
+            "has_violation_signal": has_violation_signal,
         }
 
     if error_frames:
@@ -1865,43 +2143,60 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
             if fr["code"] in (2107, 2110):
                 m = re.search(r"Invariant\s+([A-Za-z_][A-Za-z0-9_]*)\s+is violated", fr["text"])
                 vname = m.group(1) if m else ""
-                return {
+                out_d = {
                     "verdict": "FAIL", "reason": "VIOLATION_INVARIANT",
                     "distinct": distinct, "generated": generated, "depth": depth,
                     "violated_name": vname, "has_2122": has_2122, "has_2218": has_2218,
                     "state_frame_count": state_frame_count,
+                    "has_violation_signal": True,
                 }
+                if include_ce_ctx:
+                    out_d["_ce_ctx"] = {"frames": frames, "rc": rc, "reason": "VIOLATION_INVARIANT", "violated_name": vname, "completed": True, "timed_out": False, "overflow": False}
+                return out_d
             if fr["code"] == 2114:
-                return {
+                out_d = {
                     "verdict": "FAIL", "reason": "DEADLOCK",
                     "distinct": distinct, "generated": generated, "depth": depth,
                     "violated_name": "DEADLOCK", "has_2122": has_2122, "has_2218": has_2218,
                     "state_frame_count": state_frame_count,
+                    "has_violation_signal": True,
                 }
+                if include_ce_ctx:
+                    out_d["_ce_ctx"] = {"frames": frames, "rc": rc, "reason": "DEADLOCK", "violated_name": "DEADLOCK", "completed": True, "timed_out": False, "overflow": False}
+                return out_d
             if fr["code"] == 2116:
                 m = re.search(r"Temporal property\s+([A-Za-z_][A-Za-z0-9_]*)\s+was violated", fr["text"])
                 vname = m.group(1) if m else ""
-                return {
+                out_d = {
                     "verdict": "FAIL", "reason": "VIOLATION_TEMPORAL",
                     "distinct": distinct, "generated": generated, "depth": depth,
                     "violated_name": vname, "has_2122": has_2122, "has_2218": has_2218,
                     "state_frame_count": state_frame_count,
+                    "has_violation_signal": True,
                 }
+                if include_ce_ctx:
+                    out_d["_ce_ctx"] = {"frames": frames, "rc": rc, "reason": "VIOLATION_TEMPORAL", "violated_name": vname, "completed": True, "timed_out": False, "overflow": False}
+                return out_d
             if fr["code"] == 2112:
                 m = re.search(r"Action property\s+([A-Za-z_][A-Za-z0-9_]*)\s+is violated", fr["text"])
                 vname = m.group(1) if m else ""
-                return {
+                out_d = {
                     "verdict": "FAIL", "reason": "VIOLATION_TEMPORAL",
                     "distinct": distinct, "generated": generated, "depth": depth,
                     "violated_name": vname, "has_2122": has_2122, "has_2218": has_2218,
                     "state_frame_count": state_frame_count,
+                    "has_violation_signal": True,
                 }
+                if include_ce_ctx:
+                    out_d["_ce_ctx"] = {"frames": frames, "rc": rc, "reason": "VIOLATION_TEMPORAL", "violated_name": vname, "completed": True, "timed_out": False, "overflow": False}
+                return out_d
             if fr["code"] in CFG_ERROR_CODES:
                 return {
                     "verdict": "FAIL", "reason": "ILLEGAL_CFG",
                     "distinct": distinct, "generated": generated, "depth": depth,
                     "violated_name": "", "has_2122": False, "has_2218": False,
                     "state_frame_count": state_frame_count,
+                    "has_violation_signal": has_violation_signal,
                 }
             if fr["code"] == 3002:
                 return {
@@ -1909,22 +2204,25 @@ def parse_tlc_tool_output(raw_text, rc, check_vacuous=True):
                     "distinct": distinct, "generated": generated, "depth": depth,
                     "violated_name": "", "has_2122": False, "has_2218": False,
                     "state_frame_count": 0,
+                    "has_violation_signal": has_violation_signal,
                 }
         return {
             "verdict": "FAIL", "reason": "TLC_ERROR",
             "distinct": distinct, "generated": generated, "depth": depth,
             "violated_name": "", "has_2122": has_2122, "has_2218": has_2218,
             "state_frame_count": state_frame_count,
+            "has_violation_signal": has_violation_signal,
         }
 
     if success_frames != 1 or rc != 0:
-        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "missing 2193 or bad rc=%d" % rc}
+        return {"verdict": "FAIL", "reason": "OUTPUT_TAMPER", "detail": "missing 2193 or bad rc=%d" % rc, "has_violation_signal": has_violation_signal}
 
     return {
         "verdict": "PASS", "reason": "OK",
         "distinct": distinct, "generated": generated, "depth": depth,
         "violated_name": "", "has_2122": False, "has_2218": False,
         "state_frame_count": 0,
+        "has_violation_signal": False,
     }
 
 
@@ -2008,6 +2306,8 @@ def scan_partial_tlc_violation(raw_text):
     state_frame_count = sum(1 for fr in frames if fr["code"] == 2217)
     ph = extract_progress_hint(raw_text)
 
+    partial_viol_signal = any(fr["code"] in VIOLATION_SIGNAL_CODES for fr in frames) or any(fr["code"] in VIOLATION_SIGNAL_CODES for fr in stack)
+
     def _fail_info(reason, code, detail_prefix, vname=""):
         detail = detail_prefix
         if ph:
@@ -2024,6 +2324,7 @@ def scan_partial_tlc_violation(raw_text):
             "has_2122": has_2122,
             "has_2218": has_2218,
             "state_frame_count": state_frame_count,
+            "has_violation_signal": partial_viol_signal,
         }
 
     if marker_injection is not None:
@@ -2303,6 +2604,18 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
         }
 
     bundle_sha = ""
+    audit_state = {
+        "main_stage": None,
+        "main_completed": None,
+        "declared_targets": [],
+        "witnessed_targets": [],
+        "unwitnessed_targets": [],
+        "reach_declared": [],
+        "reach_hit": [],
+        "main_has_violation_signal": False,
+        "main_mutation_clean": None,
+        "main_ce_summary": None,
+    }
 
     def make_res(
         verdict, reason, distinct=0, generated=0, depth=0, witness="NA", tw="0/0", uw="none",
@@ -2311,7 +2624,7 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
         witness_caught_count=0, witness_total_count=0,
     ):
         rlist = runs if runs is not None else []
-        return {
+        res_obj = {
             "name": mod_name,
             "verdict": verdict,
             "reason": reason,
@@ -2340,6 +2653,25 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
             "constants": consts or {},
             "runs": rlist,
         }
+        if audit_state["main_ce_summary"] is not None:
+            res_obj["counterexample_summary"] = audit_state["main_ce_summary"]
+        res_obj["audit_summary"] = {
+            "schema_version": 1,
+            "subject": SUBJECT,
+            "mode": "selftest" if SELFTEST_MODE else ("explore" if EXPLORE_MODE else "formal"),
+            "model_index": target_idx,
+            "sha256": bundle_sha,
+            "main_stage": audit_state["main_stage"],
+            "main_completed": audit_state["main_completed"],
+            "declared_targets": list(audit_state["declared_targets"]),
+            "witnessed_targets": list(audit_state["witnessed_targets"]),
+            "unwitnessed_targets": list(audit_state["unwitnessed_targets"]),
+            "reach_declared": list(audit_state["reach_declared"]),
+            "reach_hit": list(audit_state["reach_hit"]),
+            "main_has_violation_signal": bool(audit_state["main_has_violation_signal"]),
+            "main_mutation_clean": audit_state["main_mutation_clean"],
+        }
+        return res_obj
 
     # Bounded regular-file validation before copying or reading any input content.
     tla_status, tla_bytes, tla_sz, tla_err = read_regular_file_bounded(tla_path, MAX_TLA_BYTES)
@@ -2435,6 +2767,11 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
     dl_str = "on" if cfg_info["deadlock_check"] else "off"
     n_declared_targets = len(cfg_info["invariants"]) + len(cfg_info["properties"])
     zero_tw = "0/%d" % n_declared_targets
+    audit_state["declared_targets"] = list(cfg_info["invariants"]) + list(cfg_info["properties"])
+    if "Mutation" in cfg_info["constants"]:
+        audit_state["main_mutation_clean"] = (str(cfg_info["constants"]["Mutation"]).strip() == '"None"')
+    else:
+        audit_state["main_mutation_clean"] = True
 
     # Step 6 & 7: Targets & Fairness
     err, msg, spec_info = check_targets_and_fairness(parsed_tla, cfg_info)
@@ -2461,6 +2798,8 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
     n_declared_witnessed = len(declared_witnessed_targets)
     uw_str = gate_info["unwitnessed_str"]
     w_total = len(gate_info["witnesses"])
+    audit_state["unwitnessed_targets"] = list(gate_info["unwitnessed"])
+    audit_state["reach_declared"] = list(gate_info["reaches"])
 
     def exec_tlc_run(label, cfg_content, stage="tlc_main", tla_content=None, check_vacuous=True):
         run_counter[0] += 1
@@ -2523,16 +2862,22 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
 
         timed_out = False
         completed = False
+        ce_summary_obj = None
         if tlc_ov:
             parsed = {"verdict": "FAIL", "reason": "TLC_ERROR", "detail": "TLC output > 50MB", "distinct": 0, "generated": 0, "depth": 0, "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0}
         elif tlc_rc == 124 or (tlc_rc == 137 and tlc_el >= timeout_sec):
             timed_out = True
             parsed = evaluate_tlc_timeout_output(tlc_out, mod_name=mod_name, emit_stderr=True)
+            if parsed.get("reason") in ("VIOLATION_INVARIANT", "VIOLATION_TEMPORAL", "DEADLOCK"):
+                ce_summary_obj = {"parse_status": "fallback_raw", "reason": "timed_out", "out_path": tlc_log}
         elif tlc_rc == 137 or tlc_rc < 0:
             parsed = {"verdict": "FAIL", "reason": "TLC_ERROR", "detail": "external kill or signal rc=%d" % tlc_rc, "distinct": 0, "generated": 0, "depth": 0, "violated_name": "", "has_2122": False, "has_2218": False, "state_frame_count": 0}
         else:
-            parsed = parse_tlc_tool_output(tlc_out, tlc_rc, check_vacuous=check_vacuous)
+            parsed = parse_tlc_tool_output(tlc_out, tlc_rc, check_vacuous=check_vacuous, include_ce_ctx=True)
+            ce_ctx = parsed.pop("_ce_ctx", None)
             completed = (parsed.get("reason") != "OUTPUT_TAMPER")
+            if ce_ctx is not None and parsed.get("reason") in ("VIOLATION_INVARIANT", "VIOLATION_TEMPORAL", "DEADLOCK"):
+                ce_summary_obj = _make_ce_summary(ce_ctx, out_path=tlc_log, indent_level=(6 if stage == "tlc_main" else 10))
 
         parsed["stage"] = stage
         parsed["timed_out"] = timed_out
@@ -2542,18 +2887,28 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
         parsed["sany_ms"] = sany_ms
         parsed["tlc_ms"] = tlc_ms
         parsed["wall_ms"] = wall_ms
-        runs_meta.append({
+        run_entry = {
             "label": label, "stage": stage, "timed_out": timed_out, "completed": completed,
             "rc": tlc_rc, "reason": parsed["reason"],
             "out_path": tlc_log, "detail": parsed.get("detail", ""),
             "sany_ms": sany_ms, "tlc_ms": tlc_ms, "wall_ms": wall_ms,
-        })
+        }
+        if ce_summary_obj is not None:
+            parsed["counterexample_summary"] = ce_summary_obj
+            run_entry["counterexample_summary"] = ce_summary_obj
+        runs_meta.append(run_entry)
         return parsed
 
     # Main run
     main_res = exec_tlc_run("main", cfg_text, stage="tlc_main")
     if "io_err" in main_res:
         return {"usage_err": main_res["io_err"]}
+    audit_state["main_stage"] = main_res.get("stage")
+    audit_state["main_completed"] = bool(main_res.get("completed", False))
+    if main_res.get("stage") == "tlc_main":
+        audit_state["main_has_violation_signal"] = _detect_main_violation_signal(main_res)
+        if main_res.get("counterexample_summary") is not None:
+            audit_state["main_ce_summary"] = main_res["counterexample_summary"]
     if main_res["verdict"] != "PASS":
         return make_res(
             main_res["verdict"], main_res["reason"],
@@ -2674,8 +3029,10 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
                 witness_total_count=w_total,
             )
         w_caught += 1
+        audit_state["witnessed_targets"] = sorted(actual_caught_targets)
 
     final_tw = "%d/%d" % (len(actual_caught_targets), n_declared_targets)
+    audit_state["witnessed_targets"] = sorted(actual_caught_targets)
 
     # Reach runs (collision-free temp operator name inserted right before real footer_offset)
     r_total = len(gate_info["reaches"])
@@ -2745,6 +3102,7 @@ def evaluate_model(tla_path, timeout_sec, min_distinct, explore, target_idx=1):
                     witness_total_count=w_total,
                 )
             r_reached += 1
+            audit_state["reach_hit"].append(pred)
         reach_str = "%d/%d" % (r_reached, r_total)
 
     return make_res(
@@ -3442,6 +3800,565 @@ def run_v11_internal_checks():
     return checks
 
 
+def run_v12_internal_checks():
+    """Run v1.2 audit_summary and counterexample_summary regression checks (independent of original 104 count)."""
+    checks = []
+
+    def record(name, ok, detail=""):
+        checks.append((name, ok, detail))
+        print("SELFTEST_V12 %s match=%s%s" % (name, ok, (" detail=" + detail) if (not ok and detail) else ""))
+
+    tmp_root = os.path.join(WORK_TMP, "v12_checks_" + uuid.uuid4().hex[:6])
+    os.makedirs(tmp_root, exist_ok=True)
+    script_sh = os.path.join(SCRIPT_DIR, "check_tla.sh")
+    lease_tla = os.path.join(SKILL_ROOT, "examples", "lease_lock", "LeaseLock.tla")
+    exec_tla = os.path.join(SKILL_ROOT, "examples", "executor_shutdown", "ExecutorShutdown.tla")
+
+    # 1) audit_summary: formal current_code PASS => eligible_for_formal_gate True; proposed_fix/design_spec/unspecified/explore => False
+    try:
+        ev = os.path.join(tmp_root, "as_ev")
+        ok_as = True
+        bad_as = []
+        exp_formal_elig = (JRE_STATUS == "verified")
+        for label, extra_args, exp_rc, exp_mode, exp_subj, exp_elig, exp_all_p in (
+            ("formal_current", ["--subject", "current_code"], 0, "formal", "current_code", exp_formal_elig, True),
+            ("formal_proposed", ["--subject", "proposed_fix"], 0, "formal", "proposed_fix", False, True),
+            ("formal_design", ["--subject", "design_spec"], 0, "formal", "design_spec", False, True),
+            ("formal_unspec", [], 0, "formal", "unspecified", False, True),
+            ("explore_current", ["--explore", "--subject", "current_code"], 4, "explore", "current_code", False, False),
+        ):
+            jp = os.path.join(tmp_root, "as_%s.json" % label)
+            cp = subprocess.run(
+                ["bash", script_sh] + extra_args + ["--json", jp, "--out-dir", ev, lease_tla],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+            )
+            if cp.returncode != exp_rc:
+                ok_as = False
+                bad_as.append((label, "rc", cp.returncode, exp_rc))
+                continue
+            data = json.load(open(jp, "r", encoding="utf-8"))
+            asum = data.get("audit_summary", {})
+            if (
+                asum.get("schema_version") != 1
+                or asum.get("mode") != exp_mode
+                or asum.get("subject") != exp_subj
+                or asum.get("evaluation_rc") != exp_rc
+                or asum.get("eligible_for_formal_gate") is not exp_elig
+                or asum.get("all_passed") is not exp_all_p
+                or asum.get("has_violation_signal") is not False
+            ):
+                ok_as = False
+                bad_as.append((label, "asum", asum))
+            if data.get("results"):
+                mr = data["results"][0]
+                mas = mr.get("audit_summary", {})
+                if mas.get("main_mutation_clean") is not True or mas.get("main_has_violation_signal") is not False:
+                    ok_as = False
+                    bad_as.append((label, "model_asum", mas))
+                if "counterexample_summary" in mr:
+                    ok_as = False
+                    bad_as.append((label, "unexpected_model_ce", True))
+        record("v12_audit_summary_modes_and_subjects", ok_as, str(bad_as))
+    except Exception as exc:
+        record("v12_audit_summary_modes_and_subjects", False, str(exc))
+
+    # 2) --subject invalid / duplicate / empty => rc=2
+    try:
+        bad_subj_cases = [
+            ["--subject", "bogus"],
+            ["--subject", "current_code", "--subject", "proposed_fix"],
+            ["--subject="],
+            ["--subject=bad"],
+        ]
+        ok_bs = True
+        bad_bs = []
+        for idx, args in enumerate(bad_subj_cases):
+            cp = subprocess.run(
+                ["bash", script_sh] + args + [lease_tla],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+            )
+            if cp.returncode != 2:
+                ok_bs = False
+                bad_bs.append((idx, args, cp.returncode))
+        record("v12_subject_invalid_and_duplicate_rc2", ok_bs, str(bad_bs))
+    except Exception as exc:
+        record("v12_subject_invalid_and_duplicate_rc2", False, str(exc))
+
+    # 3) explore without .gate & Mutation != "None" => main_mutation_clean False & eligible False
+    try:
+        mut_dir = os.path.join(tmp_root, "exp_mut")
+        os.makedirs(mut_dir, exist_ok=True)
+        mut_tla = os.path.join(mut_dir, "ExpMut.tla")
+        mut_cfg = os.path.join(mut_dir, "ExpMut.cfg")
+        with open(mut_tla, "w", encoding="utf-8") as f:
+            f.write(
+                "---- MODULE ExpMut ----\nEXTENDS Naturals\nCONSTANT Mutation\nVARIABLE x\n"
+                "Init == x = 0\nNext == x' = IF Mutation = \"Bug\" THEN (x + 1) % 3 ELSE (x + 1) % 2\n"
+                "Inv == x \\in {0, 1, 2}\n====\n"
+            )
+        with open(mut_cfg, "w", encoding="utf-8") as f:
+            f.write("INIT Init\nNEXT Next\nCONSTANT Mutation = \"Bug\"\nINVARIANT Inv\n")
+        jp = os.path.join(tmp_root, "exp_mut.json")
+        cp = subprocess.run(
+            ["bash", script_sh, "--explore", "--subject", "current_code", "--json", jp, "--out-dir", os.path.join(tmp_root, "ev_mut"), mut_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        d_mut = json.load(open(jp, "r", encoding="utf-8"))
+        mas = d_mut["results"][0]["audit_summary"]
+        asum = d_mut["audit_summary"]
+        ok_mut = (
+            cp.returncode == 4
+            and mas.get("main_mutation_clean") is False
+            and asum.get("eligible_for_formal_gate") is False
+        )
+        record("v12_explore_no_gate_experimental_mutation_not_clean", ok_mut, "rc=%d mas=%s asum=%s" % (cp.returncode, mas, asum))
+    except Exception as exc:
+        record("v12_explore_no_gate_experimental_mutation_not_clean", False, str(exc))
+
+    # 4) All 4 JRE statuses in _build_top_audit_summary (only "verified" eligible) + FAIL/TIMEOUT/selftest isolation
+    try:
+        clean_pass = [{"verdict": "PASS", "audit_summary": {"main_has_violation_signal": False, "main_mutation_clean": True}}]
+        ok_jre = True
+        for js, exp_e in (("verified", True), ("system-verified", False), ("system-unverified", False), ("unverified", False)):
+            s = _build_top_audit_summary("formal", 0, clean_pass, jre_status_val=js, subject_val="current_code")
+            if s["eligible_for_formal_gate"] is not exp_e:
+                ok_jre = False
+        # Mixed FAIL + TIMEOUT counts mutually exclusive; selftest never sets has_violation_signal
+        mixed = [
+            {"verdict": "PASS", "audit_summary": {"main_has_violation_signal": False, "main_mutation_clean": True}},
+            {"verdict": "FAIL", "audit_summary": {"main_has_violation_signal": True, "main_mutation_clean": True}},
+            {"verdict": "TIMEOUT", "audit_summary": {"main_has_violation_signal": False, "main_mutation_clean": True}},
+        ]
+        sm = _build_top_audit_summary("formal", 1, mixed, jre_status_val="verified", subject_val="current_code")
+        ss = _build_top_audit_summary("selftest", 0, mixed, jre_status_val="verified", subject_val="current_code")
+        ok_mix = (
+            sm["models_total"] == 3 and sm["models_passed"] == 1 and sm["models_failed"] == 1 and sm["models_timeout"] == 1
+            and sm["models_explored"] == 0 and sm["all_passed"] is False and sm["has_violation_signal"] is True
+            and sm["eligible_for_formal_gate"] is False
+            and ss["has_violation_signal"] is False and ss["eligible_for_formal_gate"] is False and ss["all_passed"] is False
+        )
+        record("v12_audit_summary_jre_statuses_and_counts", ok_jre and ok_mix, "ok_jre=%s ok_mix=%s" % (ok_jre, ok_mix))
+    except Exception as exc:
+        record("v12_audit_summary_jre_statuses_and_counts", False, str(exc))
+
+    # 5) Main violation vs witness subrun isolation + real deadlock summary promoted to model top level
+    try:
+        dl_tla = os.path.join(SKILL_ROOT, "fixtures", "fail_deadlock", "fail_deadlock.tla")
+        jp = os.path.join(tmp_root, "dl.json")
+        cp = subprocess.run(
+            ["bash", script_sh, "--subject", "current_code", "--json", jp, "--out-dir", os.path.join(tmp_root, "ev_dl"), dl_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        d_dl = json.load(open(jp, "r", encoding="utf-8"))
+        mr = d_dl["results"][0]
+        ce = mr.get("counterexample_summary", {})
+        ok_dl = (
+            cp.returncode == 1
+            and d_dl["audit_summary"]["has_violation_signal"] is True
+            and d_dl["audit_summary"]["eligible_for_formal_gate"] is False
+            and ce.get("parse_status") == "ok"
+            and ce.get("violation_kind") == "DEADLOCK"
+            and ce.get("target") == "DEADLOCK"
+            and ce.get("step_count") == 2
+        )
+        record("v12_main_deadlock_ce_summary_promoted", ok_dl, "rc=%d ce=%s" % (cp.returncode, ce))
+    except Exception as exc:
+        record("v12_main_deadlock_ce_summary_promoted", False, str(exc))
+
+    # 6) counterexample_summary edge cases: multi-line values + '=' inside quotes, truncated/missing tail,
+    #    >20 states head-10/tail-10 with true-predecessor diff across gap, ABBA synthetic deadlock, missing helper fallback
+    try:
+        # 6a) multi-line record + '=' in quotes
+        ml_raw = (
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2110:1 @!@!@\nInvariant Safe is violated.\n@!@!@ENDMSG 2110 @!@!@\n"
+            "@!@!@STARTMSG 2121:1 @!@!@\nThe behavior up to this point is:\n@!@!@ENDMSG 2121 @!@!@\n"
+            "@!@!@STARTMSG 2217:4 @!@!@\n1: <Initial predicate>\n"
+            "/\\ rec = [a |-> 1,\n         b |-> \"x=y\"]\n"
+            "/\\ s = {1, 2}\n"
+            "@!@!@ENDMSG 2217 @!@!@\n"
+            "@!@!@STARTMSG 2217:4 @!@!@\n2: <Step(\"A=1\") line 10, col 1 to line 12, col 9 of module Demo>\n"
+            "/\\ rec = [a |-> 2,\n         b |-> \"x=z\"]\n"
+            "/\\ s = {1, 2}\n"
+            "@!@!@ENDMSG 2217 @!@!@\n"
+            "@!@!@STARTMSG 2186:0 @!@!@\nFinished in 10ms\n@!@!@ENDMSG 2186 @!@!@\n"
+        )
+        p_ml = parse_tlc_tool_output(ml_raw, 12, check_vacuous=False, include_ce_ctx=True)
+        ce_ml = _make_ce_summary(p_ml["_ce_ctx"], out_path="ml.out", budget_box=[131072])
+        ok_ml = (
+            ce_ml.get("parse_status") == "ok"
+            and ce_ml.get("step_count") == 2
+            and ce_ml["steps"][1]["action"] == 'Step("A=1")'
+            and ce_ml["steps"][1]["changed_vars"] == ["rec"]
+            and '"x=z"' in ce_ml["steps"][1]["changes"]["rec"]["to"]
+        )
+
+        # 6b) 25-state trace => head 10 + tail 10, omitted_range=[11,15], step 16 diff against true predecessor step 15
+        parts = [
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n",
+            "@!@!@STARTMSG 2110:1 @!@!@\nInvariant Safe is violated.\n@!@!@ENDMSG 2110 @!@!@\n",
+            "@!@!@STARTMSG 2121:1 @!@!@\nThe behavior up to this point is:\n@!@!@ENDMSG 2121 @!@!@\n",
+        ]
+        for k in range(1, 26):
+            hdr = "Initial predicate" if k == 1 else "Inc line 5, col 1 to line 5, col 9 of module Long"
+            parts.append("@!@!@STARTMSG 2217:4 @!@!@\n%d: <%s>\n/\\ x = %d\n/\\ y = %d\n@!@!@ENDMSG 2217 @!@!@\n" % (k, hdr, k, 1 if k >= 16 else 0))
+        parts.append("@!@!@STARTMSG 2186:0 @!@!@\nFinished in 20ms\n@!@!@ENDMSG 2186 @!@!@\n")
+        p_long = parse_tlc_tool_output("".join(parts), 12, check_vacuous=False, include_ce_ctx=True)
+        ce_long = _make_ce_summary(p_long["_ce_ctx"], out_path="long.out", budget_box=[131072])
+        s16 = [st for st in ce_long.get("steps", []) if st["step_index"] == 16]
+        ok_long = (
+            ce_long.get("parse_status") == "ok"
+            and ce_long.get("step_count") == 25
+            and ce_long.get("truncated") is True
+            and ce_long.get("omitted_range") == [11, 15]
+            and len(ce_long.get("steps", [])) == 20
+            and len(s16) == 1
+            and s16[0]["changes"]["x"] == {"from": "15", "to": "16"}
+            and s16[0]["changes"]["y"] == {"from": "0", "to": "1"}
+        )
+
+        # 6c) Missing tail frame 2186 => fallback_raw
+        ce_notail = _CE_HELPER.summarize_counterexample(
+            {"frames": [f for f in p_ml["_ce_ctx"]["frames"] if f["code"] != 2186], "rc": 12, "reason": "VIOLATION_INVARIANT", "violated_name": "Safe"},
+            out_path="notail.out",
+        )
+        ok_notail = (ce_notail.get("parse_status") == "fallback_raw")
+
+        # 6d) Real two-lock ABBA reverse-order deadlock model executed by TLC (tlc_rc=11)
+        abba_dir = os.path.join(tmp_root, "real_abba")
+        os.makedirs(abba_dir, exist_ok=True)
+        abba_tla = os.path.join(abba_dir, "RealABBA.tla")
+        abba_cfg = os.path.join(abba_dir, "RealABBA.cfg")
+        with open(abba_tla, "w", encoding="utf-8") as f:
+            f.write(
+                "---- MODULE RealABBA ----\n"
+                "VARIABLE l1, l2, pc1, pc2\n"
+                "vars == <<l1, l2, pc1, pc2>>\n"
+                "Init == l1 = \"None\" /\\ l2 = \"None\" /\\ pc1 = \"idle\" /\\ pc2 = \"idle\"\n"
+                "T1Lock1 == pc1 = \"idle\" /\\ l1 = \"None\" /\\ l1' = \"T1\" /\\ pc1' = \"wait_l2\" /\\ UNCHANGED <<l2, pc2>>\n"
+                "T1Lock2 == pc1 = \"wait_l2\" /\\ l2 = \"None\" /\\ l2' = \"T1\" /\\ pc1' = \"done\" /\\ UNCHANGED <<l1, pc2>>\n"
+                "T2Lock2 == pc2 = \"idle\" /\\ l2 = \"None\" /\\ l2' = \"T2\" /\\ pc2' = \"wait_l1\" /\\ UNCHANGED <<l1, pc1>>\n"
+                "T2Lock1 == pc2 = \"wait_l1\" /\\ l1 = \"None\" /\\ l1' = \"T2\" /\\ pc2' = \"done\" /\\ UNCHANGED <<l2, pc1>>\n"
+                "T1Rel == pc1 = \"done\" /\\ l1' = \"None\" /\\ l2' = \"None\" /\\ pc1' = \"idle\" /\\ UNCHANGED pc2\n"
+                "T2Rel == pc2 = \"done\" /\\ l1' = \"None\" /\\ l2' = \"None\" /\\ pc2' = \"idle\" /\\ UNCHANGED pc1\n"
+                "Next == T1Lock1 \\/ T1Lock2 \\/ T2Lock2 \\/ T2Lock1 \\/ T1Rel \\/ T2Rel\n"
+                "NoBothDone == ~(pc1 = \"done\" /\\ pc2 = \"done\")\n"
+                "====\n"
+            )
+        with open(abba_cfg, "w", encoding="utf-8") as f:
+            f.write("INIT Init\nNEXT Next\nINVARIANT NoBothDone\nCHECK_DEADLOCK TRUE\n")
+        abba_jp = os.path.join(tmp_root, "real_abba.json")
+        cp_abba = subprocess.run(
+            ["bash", script_sh, "--explore", "--subject", "current_code", "--json", abba_jp, "--out-dir", os.path.join(tmp_root, "ev_abba"), abba_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        d_abba = json.load(open(abba_jp, "r", encoding="utf-8"))
+        mr_abba = d_abba["results"][0]
+        ce_abba = mr_abba.get("counterexample_summary", {})
+        ok_abba = (
+            cp_abba.returncode == 1
+            and mr_abba.get("verdict") == "FAIL"
+            and mr_abba.get("reason") == "DEADLOCK"
+            and mr_abba.get("tlc_rc") == 11
+            and ce_abba.get("parse_status") == "ok"
+            and ce_abba.get("violation_kind") == "DEADLOCK"
+            and ce_abba.get("step_count") >= 3
+            and (
+                ("pc1" in ce_abba["steps"][-1]["changed_vars"] and "l1" in ce_abba["steps"][-1]["changed_vars"] and ce_abba["steps"][-1]["changes"]["pc1"]["to"] == '"wait_l2"')
+                or ("pc2" in ce_abba["steps"][-1]["changed_vars"] and "l2" in ce_abba["steps"][-1]["changed_vars"] and ce_abba["steps"][-1]["changes"]["pc2"]["to"] == '"wait_l1"')
+            )
+        )
+
+        # 6e) Full evaluate_model comparison: missing helper AND raising helper preserve verdict/reason/RESULT/tlc_rc
+        orig_helper = globals()["_CE_HELPER"]
+        saved_exp_6e = globals()["EXPLORE_MODE"]
+        globals()["EXPLORE_MODE"] = True
+        try:
+            r_ref = evaluate_model(abba_tla, 30, 2, True, target_idx=71)
+            class _BoomHelper:
+                @staticmethod
+                def summarize_counterexample(*args, **kwargs):
+                    raise RuntimeError("boom")
+                @staticmethod
+                def summary_byte_size(s, indent_level=0):
+                    return len(json.dumps(s, indent=2, ensure_ascii=False).encode("utf-8"))
+            globals()["_CE_HELPER"] = None
+            try:
+                r_miss = evaluate_model(abba_tla, 30, 2, True, target_idx=72)
+            finally:
+                globals()["_CE_HELPER"] = orig_helper
+            globals()["_CE_HELPER"] = _BoomHelper
+            try:
+                r_boom = evaluate_model(abba_tla, 30, 2, True, target_idx=73)
+            finally:
+                globals()["_CE_HELPER"] = orig_helper
+        finally:
+            globals()["EXPLORE_MODE"] = saved_exp_6e
+        ok_miss = (
+            r_ref.get("reason") == "DEADLOCK"
+            and format_result_line(r_miss) == format_result_line(r_ref)
+            and format_result_line(r_boom) == format_result_line(r_ref)
+            and r_miss.get("counterexample_summary", {}).get("parse_status") == "fallback_raw"
+            and r_boom.get("counterexample_summary", {}).get("parse_status") == "fallback_raw"
+        )
+
+        # 6f) Real LeaseLock witness_2 (IgnoreTokenCheck) and ExecutorShutdown witness_2 (SecondShutdownRaces)
+        exec_jp = os.path.join(tmp_root, "exec_w.json")
+        cp_ex = subprocess.run(
+            ["bash", script_sh, "--subject", "current_code", "--json", exec_jp, "--out-dir", os.path.join(tmp_root, "ev_ex"), exec_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        d_ex = json.load(open(exec_jp, "r", encoding="utf-8"))
+        w3_runs = [rn for rn in d_ex["results"][0]["runs"] if rn.get("label") == "witness_3"]
+        w2_runs = [rn for rn in d_ex["results"][0]["runs"] if rn.get("label") == "witness_2"]
+        ok_ex_w = (
+            cp_ex.returncode == 0
+            and len(w3_runs) == 1 and w3_runs[0].get("counterexample_summary", {}).get("stuttering") is True
+            and len(w2_runs) == 1 and w2_runs[0].get("counterexample_summary", {}).get("parse_status") == "ok"
+            and w2_runs[0].get("counterexample_summary", {}).get("target") == "ShutdownReturnsAfterCancel"
+        )
+
+        ok_ce = ok_ml and ok_long and ok_notail and ok_abba and ok_miss and ok_ex_w
+        record("v12_ce_summary_edge_cases", ok_ce, "ml=%s long=%s notail=%s abba=%s miss=%s ex_w=%s" % (ok_ml, ok_long, ok_notail, ok_abba, ok_miss, ok_ex_w))
+    except Exception as exc:
+        record("v12_ce_summary_edge_cases", False, str(exc))
+
+    # 7) R3-B1: True step-2 publish failure executed in an ISOLATED child process with its own OUT_DIR
+    #    (NEVER writes to outer selftest RUN_OUT_DIR!). Asserts child exits rc=2 via real main() branch,
+    #    child authoritative check_tla.json has evaluation_rc=0, and old fixed copy SHA-256 is untouched.
+    try:
+        iso_ev_root = os.path.join(tmp_root, "step2_iso_ev")
+        os.makedirs(iso_ev_root, exist_ok=True)
+        fixed_p = os.path.join(tmp_root, "step2_fixed.json")
+        old_bytes = json.dumps({"tool": "check_tla.sh", "run_id": "OLD_RUN", "marker": "preserve"}, indent=2).encode("utf-8") + b"\n"
+        with open(fixed_p, "wb") as f:
+            f.write(old_bytes)
+        old_sha = hashlib.sha256(old_bytes).hexdigest()
+        outer_auth_p = os.path.join(RUN_OUT_DIR, "check_tla.json")
+        outer_existed_before = os.path.exists(outer_auth_p)
+
+        # Extract exact Python body from check_tla.sh and run it in a child process with step-2 failure injected
+        raw_sh = open(script_sh, "r", encoding="utf-8").read()
+        marker = "python3 - \"${TARGETS[@]}\" <<'PY'\n"
+        p_start = raw_sh.index(marker) + len(marker)
+        p_end = raw_sh.rindex("\nPY")
+        py_body = raw_sh[p_start:p_end]
+        driver_code = (
+            "import os, sys, json\n"
+            "ns = {'__name__': '_child_check', '__file__': sys.argv[1]}\n"
+            "code = open(sys.argv[2], 'r', encoding='utf-8').read()\n"
+            "exec(compile(code, sys.argv[1], 'exec'), ns)\n"
+            "fixed_target = os.path.abspath(sys.argv[3])\n"
+            "orig_atomic = ns['write_json_atomic']\n"
+            "def _fail_step2(path, payload):\n"
+            "    if os.path.abspath(path) == fixed_target:\n"
+            "        raise OSError(28, 'simulated step-2 write failure', path)\n"
+            "    return orig_atomic(path, payload)\n"
+            "ns['write_json_atomic'] = _fail_step2\n"
+            "sys.argv = [sys.argv[1], sys.argv[4]]\n"
+            "ns['main']()\n"
+        )
+        body_f = os.path.join(tmp_root, "child_body.py")
+        with open(body_f, "w", encoding="utf-8") as f:
+            f.write(py_body)
+        child_env = dict(os.environ)
+        child_env["CHECK_TLA_OUT_DIR"] = iso_ev_root
+        child_env["CHECK_TLA_JSON_OUT"] = fixed_p
+        child_env["CHECK_TLA_JSON_SET"] = "1"
+        child_env["CHECK_TLA_SELFTEST"] = "0"
+        child_env["CHECK_TLA_EXPLORE"] = "0"
+        child_env["CHECK_TLA_SUBJECT"] = "current_code"
+        child_env["CHECK_TLA_EVIDENCE_AUTO"] = "0"
+        cp_child = subprocess.run(
+            ["python3", "-B", "-c", driver_code, script_sh, body_f, fixed_p, lease_tla],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=child_env,
+        )
+        child_auths = []
+        for root_d, _, files_d in os.walk(iso_ev_root):
+            if "check_tla.json" in files_d:
+                child_auths.append(os.path.join(root_d, "check_tla.json"))
+        auth_d = json.load(open(child_auths[0], "r", encoding="utf-8")) if len(child_auths) == 1 else {}
+        new_sha = hashlib.sha256(open(fixed_p, "rb").read()).hexdigest()
+        outer_untouched = (os.path.exists(outer_auth_p) == outer_existed_before)
+        ok_pub = (
+            cp_child.returncode == 2
+            and len(child_auths) == 1
+            and auth_d.get("audit_summary", {}).get("evaluation_rc") == 0
+            and auth_d.get("audit_summary", {}).get("models_total") == 1
+            and new_sha == old_sha
+            and outer_untouched
+        )
+        record(
+            "v12_publish_step2_fail_cli_rc2", ok_pub,
+            "child_rc=%d n_auth=%d eval_rc=%s old_eq=%s outer_untouched=%s" % (
+                cp_child.returncode, len(child_auths), auth_d.get("audit_summary", {}).get("evaluation_rc"), new_sha == old_sha, outer_untouched
+            ),
+        )
+    except Exception as exc:
+        record("v12_publish_step2_fail_cli_rc2", False, str(exc))
+
+    # 8) B2 strict frame ordering, cls=4, safety trace rejecting 2122/2218, balanced quotes/brackets
+    try:
+        base_frames = [
+            {"code": 2185, "cls": 0, "start_line": 1, "text": "Starting..."},
+            {"code": 2110, "cls": 1, "start_line": 2, "text": "Invariant Safe is violated."},
+            {"code": 2121, "cls": 1, "start_line": 3, "text": "The behavior up to this point is:"},
+            {"code": 2217, "cls": 4, "start_line": 4, "text": "1: <Initial predicate>\n/\\ inflight = {}"},
+            {"code": 2217, "cls": 4, "start_line": 8, "text": "2: <Step line 1, col 1 to line 2, col 2 of module T>\n/\\ inflight = {1}"},
+            {"code": 2186, "cls": 0, "start_line": 12, "text": "Finished in 1ms"},
+        ]
+        def _b2_fb(frames, rc=12, rsn="VIOLATION_INVARIANT", tgt="Safe"):
+            res = _CE_HELPER.summarize_counterexample({"frames": frames, "rc": rc, "reason": rsn, "violated_name": tgt}, out_path="b2.out")
+            return res.get("parse_status") == "fallback_raw"
+
+        c_bad_cls = [dict(f, cls=0) if f["start_line"] == 4 else dict(f) for f in base_frames]
+        c_early_2186 = [base_frames[0], base_frames[1], base_frames[2], base_frames[5], base_frames[3], base_frames[4]]
+        c_inv_stutter = base_frames[:5] + [{"code": 2218, "cls": 4, "start_line": 11, "text": "3: Stuttering"}, base_frames[5]]
+        c_unclosed_brace = [dict(f, text="1: <Initial predicate>\n/\\ inflight = {") if f["start_line"] == 4 else dict(f) for f in base_frames]
+        c_no_2186 = [f for f in base_frames if f["code"] != 2186]
+        temp_frames = [
+            {"code": 2185, "cls": 0, "start_line": 1, "text": "Starting..."},
+            {"code": 2116, "cls": 1, "start_line": 2, "text": "Temporal property Live was violated."},
+            {"code": 2264, "cls": 1, "start_line": 3, "text": "CE:"},
+            {"code": 2217, "cls": 4, "start_line": 4, "text": "1: <Initial predicate>\n/\\ x = 0"},
+            {"code": 2122, "cls": 0, "start_line": 8, "text": "1: Back to state: <Initial predicate>"},
+            {"code": 2186, "cls": 0, "start_line": 12, "text": "Finished in 1ms"},
+        ]
+        c_stutter_bad_cls = [dict(f, code=2218, text="2: Stuttering") if f["code"] == 2122 else dict(f) for f in temp_frames]
+        c_state_after_term = temp_frames[:4] + [
+            {"code": 2122, "cls": 4, "start_line": 8, "text": "1: Back to state: <Initial predicate>"},
+            {"code": 2217, "cls": 4, "start_line": 10, "text": "2: <Step line 1, col 1 to line 2, col 2 of module T>\n/\\ x = 1"},
+            temp_frames[5],
+        ]
+        b2_map = {
+            "2217_cls0": _b2_fb(c_bad_cls),
+            "2186_early": _b2_fb(c_early_2186),
+            "inv_2218": _b2_fb(c_inv_stutter),
+            "unclosed_brace": _b2_fb(c_unclosed_brace),
+            "no_2186": _b2_fb(c_no_2186),
+            "2122_bad_cls": _b2_fb(temp_frames, rc=13, rsn="VIOLATION_TEMPORAL", tgt="Live"),
+            "2218_bad_cls": _b2_fb(c_stutter_bad_cls, rc=13, rsn="VIOLATION_TEMPORAL", tgt="Live"),
+            "state_after_term": _b2_fb(c_state_after_term, rc=13, rsn="VIOLATION_TEMPORAL", tgt="Live"),
+        }
+        record("v12_b2_strict_ce_frame_validation", all(b2_map.values()), str(b2_map))
+    except Exception as exc:
+        record("v12_b2_strict_ce_frame_validation", False, str(exc))
+
+    # 9) R3-M1 exact indent=2 byte budget measured INDEPENDENTLY via json.dumps + JSONDecoder.raw_decode
+    try:
+        def _measure_ce_bytes_independent(rows):
+            txt = json.dumps({"results": rows}, indent=2, ensure_ascii=False)
+            dec = json.JSONDecoder()
+            total_b = 0
+            max_single_b = 0
+            pos = 0
+            key_tok = '"counterexample_summary": '
+            while True:
+                idx = txt.find(key_tok, pos)
+                if idx < 0:
+                    break
+                val_start = idx + len(key_tok)
+                # Include line indentation up to the closing brace for accurate nested byte count
+                obj, val_end = dec.raw_decode(txt, val_start)
+                line_start = txt.rfind("\n", 0, idx)
+                indent_len = idx - (line_start + 1)
+                raw_slice = txt[val_start:val_end]
+                sz = len(raw_slice.encode("utf-8"))
+                total_b += sz
+                if sz > max_single_b:
+                    max_single_b = sz
+                pos = val_end
+            return (total_b, max_single_b)
+
+        # 9a) 27 vars x 441 chars (model-level ~15771B <= 16384B, deep runs[*] copy ~16407B > 16384B) => MUST downgrade!
+        v27_assigns = "\n".join("/\\ v%02d = \"%s\"" % (i, "a" * 441) for i in range(27))
+        v27_raw = (
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2107:1 @!@!@\nInvariant Safe is violated by the initial state:\n" + v27_assigns + "\n@!@!@ENDMSG 2107 @!@!@\n"
+            "@!@!@STARTMSG 2186:0 @!@!@\nFinished in 1ms\n@!@!@ENDMSG 2186 @!@!@\n"
+        )
+        p_v27 = parse_tlc_tool_output(v27_raw, 12, check_vacuous=False, include_ce_ctx=True)
+        sm_v27 = _make_ce_summary(p_v27["_ce_ctx"], out_path="model/run/tlc.out", indent_level=6)
+        row_v27 = [{"counterexample_summary": dict(sm_v27), "runs": [{"stage": "tlc_main", "out_path": "model/run/tlc.out", "counterexample_summary": dict(sm_v27)}]}]
+        enforce_ce_summary_budget(row_v27)
+        _, v27_max = _measure_ce_bytes_independent(row_v27)
+        ok_v27 = (row_v27[0]["counterexample_summary"].get("parse_status") == "fallback_raw" and v27_max <= _CE_MAX_SINGLE_BYTES)
+
+        # 9b) 9 subrun ok summaries (26 vars x 376 chars) + 25 existing long fallback summaries (26 vars x 507 chars)
+        v26_assigns = "\n".join("/\\ v%02d = \"%s\"" % (i, "a" * 376) for i in range(26))
+        v26_raw = (
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2107:1 @!@!@\nInvariant Safe is violated by the initial state:\n" + v26_assigns + "\n@!@!@ENDMSG 2107 @!@!@\n"
+            "@!@!@STARTMSG 2186:0 @!@!@\nFinished in 1ms\n@!@!@ENDMSG 2186 @!@!@\n"
+        )
+        p_v26 = parse_tlc_tool_output(v26_raw, 12, check_vacuous=False, include_ce_ctx=True)
+        runs_mix = []
+        for idx_ok in range(9):
+            sm_ok = _make_ce_summary(p_v26["_ce_ctx"], out_path="model/run/tlc.out", indent_level=10)
+            runs_mix.append({"stage": "tlc_witness", "out_path": "model/run/tlc.out", "counterexample_summary": dict(sm_ok)})
+        for idx_fb in range(25):
+            runs_mix.append({
+                "stage": "tlc_witness",
+                "out_path": "model/run/tlc.out",
+                "counterexample_summary": {"parse_status": "fallback_raw", "reason": "x" * 507, "out_path": "model/run/tlc.out"},
+            })
+        rows_mix = [{"runs": runs_mix}]
+        enforce_ce_summary_budget(rows_mix)
+        ind_tot, ind_max = _measure_ce_bytes_independent(rows_mix)
+        ok_mix_cap = (ind_tot <= _CE_MAX_TOTAL_BYTES and ind_max <= _CE_MAX_SINGLE_BYTES)
+        record("v12_m1_exact_indent2_ce_budget", ok_v27 and ok_mix_cap, "v27=%s v27_max=%d ind_tot=%d ind_max=%d" % (ok_v27, v27_max, ind_tot, ind_max))
+    except Exception as exc:
+        record("v12_m1_exact_indent2_ce_budget", False, str(exc))
+
+    # 10) R3-M2 structured has_violation_signal survives warning precedence (2149:3 + 2110:1),
+    #     closed/unclosed 2108, AND ordinary parse_tlc_tool_output unclosed 2108/2110 (OUTPUT_TAMPER)
+    try:
+        mix_raw = (
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2149:3 @!@!@\nWarning...\n@!@!@ENDMSG 2149 @!@!@\n"
+            "@!@!@STARTMSG 2110:1 @!@!@\nInvariant Safe is violated.\n@!@!@ENDMSG 2110 @!@!@\n"
+            "@!@!@STARTMSG 2186:0 @!@!@\nFinished in 1ms\n@!@!@ENDMSG 2186 @!@!@\n"
+        )
+        p_mix = parse_tlc_tool_output(mix_raw, 12, check_vacuous=False)
+        c2108_raw = (
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2108:1 @!@!@\nInvariant InitSafe is violated by initial state:\nx = 1\n@!@!@ENDMSG 2108 @!@!@\n"
+            "@!@!@STARTMSG 2186:0 @!@!@\nFinished in 1ms\n@!@!@ENDMSG 2186 @!@!@\n"
+        )
+        p_2108 = parse_tlc_tool_output(c2108_raw, 12, check_vacuous=False)
+        u2108_raw = (
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2108:1 @!@!@\nInvariant InitSafe is violated\n"
+        )
+        p_u2108_to = evaluate_tlc_timeout_output(u2108_raw, emit_stderr=False)
+        p_u2108_ord = parse_tlc_tool_output(u2108_raw, 13, check_vacuous=False)
+        u2110_raw = (
+            "@!@!@STARTMSG 2185:0 @!@!@\nStarting...\n@!@!@ENDMSG 2185 @!@!@\n"
+            "@!@!@STARTMSG 2110:1 @!@!@\nInvariant Safe is violated.\n"
+        )
+        p_u2110_ord = parse_tlc_tool_output(u2110_raw, 12, check_vacuous=False)
+        ok_m2 = (
+            p_mix.get("reason") == "TLC_WARNING_REJECTED" and p_mix.get("has_violation_signal") is True
+            and p_2108.get("has_violation_signal") is True
+            and p_u2108_to.get("has_violation_signal") is True
+            and p_u2108_ord.get("reason") == "OUTPUT_TAMPER" and p_u2108_ord.get("has_violation_signal") is True
+            and p_u2110_ord.get("reason") == "OUTPUT_TAMPER" and p_u2110_ord.get("has_violation_signal") is True
+        )
+        record(
+            "v12_m2_structured_violation_signal", ok_m2,
+            "mix=%s c2108=%s u2108_to=%s u2108_ord=(%s,%s) u2110_ord=(%s,%s)" % (
+                p_mix.get("has_violation_signal"), p_2108.get("has_violation_signal"),
+                p_u2108_to.get("has_violation_signal"),
+                p_u2108_ord.get("reason"), p_u2108_ord.get("has_violation_signal"),
+                p_u2110_ord.get("reason"), p_u2110_ord.get("has_violation_signal"),
+            ),
+        )
+    except Exception as exc:
+        record("v12_m2_structured_violation_signal", False, str(exc))
+
+    return checks
+
+
 def run_selftest():
     fix_root = os.path.join(SKILL_ROOT, "fixtures")
     exp_path = os.path.join(fix_root, "EXPECTED.tsv")
@@ -3498,9 +4415,11 @@ def run_selftest():
 
     all_ok = True
     results = []
+    selftest_model_results = []
     counts = {"pass_explored": [0, 0], "model_fail_timeout": [0, 0], "parser": [0, 0], "timeout_parser": [0, 0]}
     global EXPLORE_MODE
     saved_explore = EXPLORE_MODE
+    _CE_BUDGET_BOX[0] = 131072
 
     for idx_nm, nm in enumerate(sorted(expected.keys()), 1):
         spec = expected[nm]
@@ -3565,6 +4484,7 @@ def run_selftest():
             else:
                 all_ok = False
             results.append(r)
+            selftest_model_results.append(r)
             print("SELFTEST %s kind=model match=%s got=(%s,%s) expected=(%s,%s) | %s" % (
                 nm, matched, r["verdict"], r["reason"], spec["verdict"], spec["reason"], format_result_line(r)
             ))
@@ -3576,7 +4496,14 @@ def run_selftest():
         all_ok = False
     counts["v11_checks"] = [len(v11_checks), v11_passed]
 
+    v12_checks = run_v12_internal_checks()
+    v12_passed = sum(1 for _, ok, _ in v12_checks if ok)
+    if v12_passed != len(v12_checks):
+        all_ok = False
+    selftest_eval_rc = 0 if all_ok else 1
+
     if JSON_OUT:
+        enforce_ce_summary_budget(selftest_model_results)
         payload = {
             "tool": "check_tla.sh",
             "selftest": True,
@@ -3591,6 +4518,8 @@ def run_selftest():
             "category_counts": counts,
             "results": results,
             "v11_checks": [{"name": n, "passed": ok, "detail": d} for n, ok, d in v11_checks],
+            "v12_checks": [{"name": n, "passed": ok, "detail": d} for n, ok, d in v12_checks],
+            "audit_summary": _build_top_audit_summary("selftest", selftest_eval_rc, selftest_model_results),
         }
         jok, jerr = validate_json_out_path(JSON_OUT, [], OUT_DIR)
         if not jok:
@@ -3608,8 +4537,9 @@ def run_selftest():
         counts["timeout_parser"][1], counts["timeout_parser"][0],
         v11_passed, len(v11_checks),
     ))
+    print("SELFTEST_V12_SUMMARY v12_checks=%d/%d" % (v12_passed, len(v12_checks)))
     print("SELFTEST_SUMMARY total=%d passed=%s" % (len(expected) + len(v11_checks), "YES" if all_ok else "NO"))
-    return 0 if all_ok else 1
+    return selftest_eval_rc
 
 
 def main():
@@ -3631,6 +4561,7 @@ def main():
     def fail_early(err_msg):
         print("ERROR: %s" % err_msg, file=sys.stderr)
         if JSON_OUT:
+            err_mode = "explore" if EXPLORE_MODE else "formal"
             err_payload = {
                 "tool": "check_tla.sh",
                 "status": "error",
@@ -3639,6 +4570,7 @@ def main():
                 "out_dir": RUN_OUT_DIR,
                 "error": err_msg,
                 "results": [],
+                "audit_summary": _build_top_audit_summary(err_mode, 2, []),
             }
             if not json_validated:
                 ok_j, _ = validate_json_out_path(JSON_OUT, protected_paths, OUT_DIR)
@@ -3682,6 +4614,7 @@ def main():
             sys.exit(2)
         json_validated = True
 
+    _CE_BUDGET_BOX[0] = 131072
     results = []
     has_fail = False
     has_timeout = False
@@ -3702,6 +4635,18 @@ def main():
         elif r["verdict"] != "EXPLORED":
             all_explored = False
 
+    if has_fail:
+        eval_rc = 1
+    elif has_timeout:
+        eval_rc = 3
+    elif EXPLORE_MODE and all_explored:
+        eval_rc = 4
+    else:
+        eval_rc = 0
+
+    enforce_ce_summary_budget(results)
+
+    mode_str = "explore" if EXPLORE_MODE else "formal"
     payload = {
         "tool": "check_tla.sh",
         "explore": EXPLORE_MODE,
@@ -3713,6 +4658,7 @@ def main():
         "out_dir": RUN_OUT_DIR,
         "resources": {"workers": TLC_WORKERS, "max_heap": MAX_HEAP, "timeout_sec": DEFAULT_TIMEOUT},
         "results": results,
+        "audit_summary": _build_top_audit_summary(mode_str, eval_rc, results),
     }
     if not publish_json_outputs(payload, JSON_OUT, json_validated, protected_paths):
         sys.exit(2)
@@ -3720,13 +4666,7 @@ def main():
     if EVIDENCE_AUTO:
         print("EVIDENCE_DIR=%s" % RUN_OUT_DIR)
 
-    if has_fail:
-        sys.exit(1)
-    if has_timeout:
-        sys.exit(3)
-    if EXPLORE_MODE and all_explored:
-        sys.exit(4)
-    sys.exit(0)
+    sys.exit(eval_rc)
 
 
 if __name__ == "__main__":

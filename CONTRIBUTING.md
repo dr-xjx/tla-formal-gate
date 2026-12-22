@@ -20,19 +20,20 @@ bash scripts/install_toolchain.sh
 Before opening a pull request, run all checks below:
 
 ```bash
-# 1. Shell syntax check
+# 1. Shell & Python syntax check (avoid leaving __pycache__)
 bash -n scripts/check_tla.sh scripts/install_toolchain.sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile scripts/ce_summary.py
 
-# 2. Full 104-check regression & tamper-detection suite (84 fixtures + built-in v1.1 checks)
-bash scripts/check_tla.sh --selftest
+# 2. Full regression & tamper-detection suite (104 base + 10 v1.2 checks)
+PYTHONDONTWRITEBYTECODE=1 bash scripts/check_tla.sh --selftest
 
 # 3. Built-in examples
-bash scripts/check_tla.sh examples/lease_lock/LeaseLock.tla
-bash scripts/check_tla.sh examples/executor_shutdown/ExecutorShutdown.tla
+PYTHONDONTWRITEBYTECODE=1 bash scripts/check_tla.sh examples/lease_lock/LeaseLock.tla
+PYTHONDONTWRITEBYTECODE=1 bash scripts/check_tla.sh examples/executor_shutdown/ExecutorShutdown.tla
 
 # 4. Built-in templates
-bash scripts/check_tla.sh templates/stateful_protocol.tla
-bash scripts/check_tla.sh templates/stateless_equiv.tla
+PYTHONDONTWRITEBYTECODE=1 bash scripts/check_tla.sh templates/stateful_protocol.tla
+PYTHONDONTWRITEBYTECODE=1 bash scripts/check_tla.sh templates/stateless_equiv.tla
 ```
 
 ## Adding a Regression Fixture

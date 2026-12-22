@@ -47,7 +47,7 @@ description: "Use when designing, debugging, or verifying high-risk concurrent/d
 
 **建模 3 步速查**（详见 `references/modeling-guide.md`）：① **性质采摘**（坏事 `INVARIANT` / 好事 `PROPERTY` / 仅正常推进加 `WF_`）；② **状态压缩**（2 线程/2 槽/2 轮、剥离业务 payload、有限界）；③ **反例分诊**（真代码 Bug / 漏建代码守卫假阳性 / 性质写太强，严禁删真实并发路径凑绿）。
 
-1. **工具链检查**：缺失时执行 `bash scripts/install_toolchain.sh`（免 root，支持 Linux x86_64/arm64、macOS arm64/x64；可选 `--use-system-java` / `TLA_ALLOW_SYSTEM_JAVA=1` / `--dist-dir` / `TLA_JAR`）。
+1. **工具链检查**：缺失时执行 `bash scripts/install_toolchain.sh`（支持 `--offline --dist-dir` / `--use-system-java` / `TLA_JAR` / `TLA_HOME`）。
 2. **忠实建模并先跑 `--explore` 抓真 Bug**：先描述**当前代码/设计**的真实离散逻辑，跑 `bash scripts/check_tla.sh --explore <Model>.tla`（期望 `EXPLORED`/`rc=4`，或抓出 `VIOLATION_*`/`DEADLOCK`）。
 3. **抓到真实 Bug 时（按执行模式分流）**：
    - **纯只读审计 / 扫描模式**：不修改业务代码；交付最小反例轨迹、逐行源码映射 `file:line` 与最小修法建议。
@@ -91,7 +91,8 @@ bash scripts/check_tla.sh --selftest                       # 回归自检（含 
 
 ## 6. 参考、模板与示例
 
-- 建模 3 步速查：`references/modeling-guide.md`
+- 建模与上界手算：`references/modeling-guide.md`；4 张高频模式卡：`references/concurrency-patterns.md`
+- 无头 CI / AI Review 契约（`--subject`、`audit_summary`、`counterexample_summary`、严禁只看 `rc=0`）：`references/ci-ai-review-contract.md`
 - 74 个 TLC 协议码对照：`references/tlc-protocol-codes.md`
 - 模板：`templates/stateful_protocol.{tla,cfg,gate}`、`templates/stateless_equiv.{tla,cfg,gate}`
 - 例 1（租约锁防旧释放误解锁，含独立参照与同主重获检查）：`examples/lease_lock/`
