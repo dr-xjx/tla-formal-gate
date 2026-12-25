@@ -22,18 +22,26 @@ When an LLM writes TLA+ directly and runs raw TLC, two failure modes dominate:
   - **Staged timeout classification**: Only `stage=tlc_main` timeouts with real search progress frames (`2269`/`2190`/`2200`, excluding `2199`) after `2185:0` and before `2193`/`2186` and zero error/violation/finish frames yield `TIMEOUT_BUDGET` (`rc=3`). `SANY_TIMEOUT`, `TLC_STARTUP_TIMEOUT`, `TLC_FINISH_TIMEOUT`, subrun timeouts (`tlc_witness`/`tlc_reach`), and any error/partial frames fail closed with `FAIL` (`rc=1`).
   - **Mandatory Mutation Witnesses (`WITNESS`) & Anti-Bug-Flag Rule**: Every `INVARIANT` / `PROPERTY` must be actively broken by at least one parameterized `Mutation` branch in `.gate` (`Mutation` is statically barred from leaking into `Init`, `REACH`, `PROPERTY`, fairness actions, or stateful invariants). Core predicates must use independent logical observers (multi-holder per-object observation, no unconditional short-circuit), backed by an isolated delete-guard regression probe under `Mutation = "None"`.
   - **Antecedent Reachability (`REACH`)**: Proves key non-vacuous scenarios actually occur under `Mutation = "None"`.
-  - **Headless CI Contract & Counterexample Summary (v1.2.0)**: Pass `--subject <current_code|proposed_fix|design_spec>` to emit versioned `audit_summary` (`schema_version=1`, `evaluation_rc`, `eligible_for_formal_gate`) and read-only `counterexample_summary` (via stdlib `scripts/ce_summary.py`, falling back to `fallback_raw` on error without altering verdicts).
+  - **Pre-Modeling Hard Checks (v1.3.0)**: Explicit capacity contracts (`C`/`N`/`UNKNOWN_QUOTA`/`MaxSlots < PeakObjects` vs `C >= PeakNeeded`), bidirectional cross-class callback dual-lock ABBA enumeration (`tlc_rc=12` wait-cycle invariant vs `tlc_rc=11` raw `DEADLOCK`), and deferred cleanup / owner-lifetime verification (`NoOpAfterOwnerFree`).
+  - **Headless CI Contract & Counterexample Summary**: Pass `--subject <current_code|proposed_fix|design_spec>` to emit versioned `audit_summary` (`schema_version=1`, `evaluation_rc`, `eligible_for_formal_gate`) and read-only `counterexample_summary` (via stdlib `scripts/ce_summary.py`, falling back to `fallback_raw` on error without altering verdicts).
   - **104 + 10 Regression & Tamper-Detection Suite**: 84 fixtures (`EXPECTED.tsv`), built-in v1.1 checks (`104` total), plus `10` v1.2 checks (`SELFTEST_V12_SUMMARY v12_checks=10/10`) executed via `scripts/check_tla.sh --selftest`.
 
 ---
 
-## What's New in v1.2.0
+## What's New in v1.3.0
 
-- **Hard offline installation (`--offline --dist-dir`)**: Never invokes network tools, ignores `TLA_MIRROR_BASE_URL`, checks required CLI dependencies (`timeout`/`gtimeout --kill-after`, Python 3, `sha256sum`/`shasum`), verifies regular-file type and pinned SHA-256 on staged copies before writing cache, and fails immediately on empty explicit `--dist-dir` even with a hot cache. Supports `--offline --dry-run` and includes a 5-line BuildKit non-root read-only Dockerfile snippet.
-- **Headless CI / AI Review contract**: Adds `--subject <current_code|proposed_fix|design_spec>`, versioned `audit_summary` (`schema_version=1`, `evaluation_rc` vs external `process_rc`, `eligible_for_formal_gate`), and `references/ci-ai-review-contract.md` with a concise PR counterexample template.
-- **Read-only counterexample diff summary (`scripts/ce_summary.py`)**: Pure-stdlib projector from verified main-parser protocol frames; promotes main-run violations to top-level `results[*].counterexample_summary` and degrades cleanly to `fallback_raw` on parse error or budget overflow.
-- **Concurrency pattern cards & upgraded modeling guide**: Adds `references/concurrency-patterns.md` (Condition Variable, Shutdown & Join, Cross-Frame Cache & Generation, Concurrent Config Read + common fault checks + deterministic barrier test template) and upgrades `references/modeling-guide.md` (state-space upper bound formula, coarse-graining, sub-protocol splitting, 4th triage category: class-contract weakness, and 3 caller-constraint checks).
-- **Expanded self-test**: `--selftest` now verifies `104` base regression checks plus `10/10` v1.2 checks.
+- **3 Pre-Modeling Hard Checks** (in `SKILL.md`, `references/modeling-guide.md`, and `references/ci-ai-review-contract.md`):
+  1. **External Resource Quota & Capacity Contract**: Before modeling any external SDK/driver/kernel registry, handle pool, buffer registration cache, ring buffer, fd table, or SHM slot pool (especially with `NULL` default attrs), look up default and configured capacity `C` and resident + concurrent peak `N` (record `UNKNOWN_QUOTA` and warn if undocumented — never assume infinite capacity). Quota-risk models and delete-quota witnesses keep `MaxSlots < PeakObjects`; capacity-alignment fixes should configure `C >= PeakNeeded` while retaining a small-capacity mutation witness and a healthy success `REACH` (eviction/degradation fixes must cover full-table fallback and persistent-failure observations).
+  2. **Cross-Class Callback Dual-Lock ABBA Check**: Whenever adding/widening/reordering locks whose critical section invokes virtual methods, callbacks, observers, or external calls, never model one class in isolation. Enumerate `L_self -> L_callee` and `L_caller -> L_self`; if opposite edges cannot be ruled out, build a 2-thread × 2-lock model with `CHECK_DEADLOCK TRUE` (distinguishing wait-cycle invariant witness `tlc_rc=12` from raw `DEADLOCK` witness `tlc_rc=11`).
+  3. **Cross-Object Ownership & Deferred Cleanup**: When a cache/singleton retains raw handles and defers unregistration on error/timeout/destructor, model `ownerFreed[b]` and `registered[b]`, enumerate both destruction orders, and verify `NoOpAfterOwnerFree`.
+- **3 New Concurrency Pattern Cards (7 total)** in `references/concurrency-patterns.md`:
+  - Pattern Card 5: Bounded Registry & Resource Quota
+  - Pattern Card 6: Cross-Class Callback Lock Inversion (ABBA)
+  - Pattern Card 7: Deferred Cleanup & Owner Lifetime
+- **2 New Runnable Examples (4 total)**:
+  - `examples/bounded_registry/` (`BoundedRegistry`) — undersized default quota (`IgnoreCapacityDefault`) + deferred cleanup after owner free (`OwnerFreesBeforeUnreg`)
+  - `examples/callback_dual_lock/` (`CallbackDualLock`) — cross-class callback dual-lock inversion (`HoldLockAcrossCallback`)
+- **Headless CI Rejection Clause**: Updated `references/ci-ai-review-contract.md` so reviewers reject passing conclusions when `MAPPING.md` omits the capacity contract (including `UNKNOWN_QUOTA` warnings), bidirectional lock-order table, or `ownerFreed` lifecycle notes.
 
 ---
 
@@ -42,11 +50,11 @@ When an LLM writes TLA+ directly and runs raw TLC, two failure modes dominate:
 | Question | Criterion |
 |---|---|
 | **Q1 Specifiable** | Can you state input domains, assumptions, invariants/temporal properties, and a falsifying counterexample observation? |
-| **Q2 Faithful abstraction** | Does the bug live in discrete logic (interleaving, boundary, reorder, missing branch) reachable in a small finite domain? |
+| **Q2 Faithful abstraction** | Does the bug live in discrete logic (interleaving, boundary, quota overflow, lock inversion, reorder, missing branch) reachable in a small finite domain? |
 | **Q3 Cost of miss** | Is the failure expensive, hard to reproduce, or tightly coupled across rules? |
 | **Q4 Net gain** | What evidence does TLC add beyond differential unit tests, PBT, or TSan? |
 
-- **Use TLC for**: concurrency interleavings, locks, condition variables, lease/fencing tokens, state machines, stop/restart races, retry/duplicate/reorder/crash protocols, cross-frame caches, concurrent config reads, arbitration/permission matrices, and spec-first designs.
+- **Use TLC for**: concurrency interleavings, locks, cross-class callback lock inversions (ABBA), bounded registries/handle-pool resource quotas, deferred cleanup/owner lifetimes, condition variables, lease/fencing tokens, state machines, stop/restart races, retry/duplicate/reorder/crash protocols, cross-frame caches, concurrent config reads, arbitration/permission matrices, and spec-first designs.
 - **Do NOT use TLA+ for**: floating-point error, CPU/GPU microbenchmarks, hardware timing, UB / destruction order, simple CRUD, or straightforward finite-domain pure functions better covered by differential tests or PBT.
 
 ---
@@ -64,7 +72,13 @@ bash scripts/check_tla.sh examples/lease_lock/LeaseLock.tla
 # 3. Example 2: Split-phase executor Shutdown with concurrent second shutdown caller
 bash scripts/check_tla.sh examples/executor_shutdown/ExecutorShutdown.tla
 
-# 4. Run the full regression suite (104 base + 10 v1.2 checks)
+# 4. Example 3: Bounded registry quota overflow & owner-lifetime deferred cleanup
+bash scripts/check_tla.sh examples/bounded_registry/BoundedRegistry.tla
+
+# 5. Example 4: Cross-class callback dual-lock ABBA deadlock prevention
+bash scripts/check_tla.sh examples/callback_dual_lock/CallbackDualLock.tla
+
+# 6. Run the full regression suite (104 base + 10 v1.2 checks)
 bash scripts/check_tla.sh --selftest
 ```
 
@@ -86,6 +100,21 @@ bash scripts/check_tla.sh --selftest
 - **Verified output** (`rc=0`):
   ```text
   RESULT ExecutorShutdown PASS reason=OK distinct=15 generated=33 depth=7 witness=3/3 CAUGHT targets_witnessed=3/3 unwitnessed=none reach=3/3 deadlock_check=on min_distinct=2 tlc_rc=0 jre=verified
+  ```
+
+#### Demo 3: `BoundedRegistry` (`examples/bounded_registry/`)
+- **Bug 1 (`IgnoreCapacityDefault`)**: Creating a context with `NULL` default attributes caps slots at `DefaultSlots = 2 < |Objects| = 3`, causing the third registration to fail silently while remaining `"ready"` (`NoSilentFullFailure` violated).
+- **Bug 2 (`OwnerFreesBeforeUnreg`)**: Retaining a raw handle after an abnormal defer path lets the owner free the object before cache teardown, triggering a dangling unregister in `CacheDestroy` (`NoOpAfterOwnerFree` violated).
+- **Verified output** (`rc=0`):
+  ```text
+  RESULT BoundedRegistry PASS reason=OK distinct=108 generated=456 depth=10 witness=2/2 CAUGHT targets_witnessed=2/3 unwitnessed=WithinConfiguredCap reach=3/3 deadlock_check=on min_distinct=2 tlc_rc=0 jre=verified
+  ```
+
+#### Demo 4: `CallbackDualLock` (`examples/callback_dual_lock/`)
+- **Bug (`HoldLockAcrossCallback`)**: Holding `aggLock` across the module callback (which acquires `modLock`) creates an ABBA cycle with registration (which acquires `modLock` then `aggLock`). Caught as a wait-cycle invariant (`tlc_rc=12`) when `NoLockInversion` is declared; use a separate model/config omitting `NoLockInversion` (with `CHECK_DEADLOCK TRUE`) to capture a raw `DEADLOCK` witness (`tlc_rc=11`).
+- **Verified output** (`rc=0`):
+  ```text
+  RESULT CallbackDualLock PASS reason=OK distinct=17 generated=22 depth=8 witness=1/1 CAUGHT targets_witnessed=1/1 unwitnessed=none reach=2/2 deadlock_check=on min_distinct=2 tlc_rc=0 jre=verified
   ```
 
 ---
@@ -167,7 +196,7 @@ No API keys, tokens, or credentials are required.
 
 ```text
 tla-formal-gate/
-├── SKILL.md                         # Full agent specification (13,398 B)
+├── SKILL.md                         # Full agent specification (13,870 B)
 ├── README.md                        # English overview & quickstart
 ├── README_ZH.md                     # Chinese overview & quickstart
 ├── CONTRIBUTING.md                  # Self-test & regression fixture guide
@@ -177,8 +206,8 @@ tla-formal-gate/
 │   ├── check_tla.sh                 # Anti-forgery auditor, TLC protocol parser, audit_summary & runner
 │   └── ce_summary.py                # Stdlib read-only counterexample diff summary projector
 ├── references/
-│   ├── modeling-guide.md            # Property harvesting, state-space bound, coarse-graining, triage
-│   ├── concurrency-patterns.md      # 4 pattern cards + common faults + barrier test template
+│   ├── modeling-guide.md            # Property harvesting, quota/lock-order checks, bound, triage
+│   ├── concurrency-patterns.md      # 7 pattern cards + common faults + barrier test template
 │   ├── ci-ai-review-contract.md     # Headless CI / AI Review contract & PR counterexample template
 │   └── tlc-protocol-codes.md        # 74 TLC -tool protocol codes (35 measured :cls)
 ├── templates/
@@ -186,7 +215,9 @@ tla-formal-gate/
 │   └── stateless_equiv.{tla,cfg,gate}
 ├── examples/
 │   ├── lease_lock/                  # Demo 1: stale lease release & fencing token
-│   └── executor_shutdown/           # Demo 2: split-phase Shutdown & concurrent second caller
+│   ├── executor_shutdown/           # Demo 2: split-phase Shutdown & concurrent second caller
+│   ├── bounded_registry/            # Demo 3: bounded registry quota & deferred owner cleanup
+│   └── callback_dual_lock/          # Demo 4: cross-class callback dual-lock ABBA prevention
 └── fixtures/                        # 84-fixture suite (104 base + 10 v1.2 checks)
 ```
 
@@ -197,7 +228,7 @@ tla-formal-gate/
 - **Platforms**: Linux `x86_64`/`aarch64` and macOS `arm64`/`x86_64` with pinned SHA-256 archives.
 - **macOS utilities**: Automatically uses `gtimeout` when GNU `timeout` is absent (`brew install coreutils`), and works with both `sha256sum` and `shasum -a 256`.
 - **JVM detection**: Supports Linux `lib/server/libjvm.so` as well as macOS `lib/server/libjvm.dylib` and `Contents/Home/lib/server/libjvm.dylib`.
-- **Verification**: Use the local checklist in [`CONTRIBUTING.md`](CONTRIBUTING.md) (`bash -n`, `py_compile`, toolchain bootstrap, `104 + 10` `--selftest`, both examples, both templates, and 74-code zero-diff check).
+- **Verification**: Use the local checklist in [`CONTRIBUTING.md`](CONTRIBUTING.md) (`bash -n`, `py_compile`, toolchain bootstrap, `104 + 10` `--selftest`, all 4 examples, both templates, and 74-code zero-diff check).
 
 ## License
 

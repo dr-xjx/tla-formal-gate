@@ -81,6 +81,7 @@
 - 缺少权威 JSON、运行 ID 不匹配、`schema_version` 未知、必填字段缺失或计数不互斥；
 - `models_total == 0`、`declared_targets` 为空，或关键目标未逐名出现在 `witnessed_targets`；
 - 高风险验收模型的 `reach_declared` 为空，或关键 `REACH` 未逐名出现在 `reach_hit`；
+- 涉及外部资源配额、跨类回调加锁或延迟释放/宿主析构的变更，若 `MAPPING.md` 缺容量契约（含 `UNKNOWN_QUOTA` 告警）、双向锁序表或 `ownerFreed` 生命周期说明，外层复核须拒采通过结论；
 - `jre_status != "verified"`（严格策略默认不放行 `system-verified`/`system-unverified`/`unverified`；且 `VERSIONS.txt` 缺 `java`/`libjvm` 摘要时脚本直接拒运行）；
 - 快照 `repo@SHA`、模型文件摘要或配置与启动前冻结清单不一致（含成员更新后迟到回传的旧报告）。
 

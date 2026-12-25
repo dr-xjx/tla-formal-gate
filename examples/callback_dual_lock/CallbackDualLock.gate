@@ -1,0 +1,7 @@
+# CallbackDualLock mutation witnesses and reachability checks
+# check_tla.sh retains main .cfg invariants during witness runs and TLC checks INVARIANT before DEADLOCK:
+# - With NoLockInversion declared here, "HoldLockAcrossCallback" hits INVARIANT:NoLockInversion (tlc_rc=12).
+# - To capture raw DEADLOCK (tlc_rc=11), run a separate config/model omitting NoLockInversion with CHECK_DEADLOCK TRUE.
+WITNESS "HoldLockAcrossCallback" INVARIANT:NoLockInversion
+REACH ReachedBothDone
+REACH ReachedCallbackRan

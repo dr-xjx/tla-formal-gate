@@ -1,0 +1,7 @@
+# BoundedRegistry mutation witnesses and reachability checks
+WITNESS "IgnoreCapacityDefault" INVARIANT:NoSilentFullFailure
+WITNESS "OwnerFreesBeforeUnreg" INVARIANT:NoOpAfterOwnerFree
+UNWITNESSED WithinConfiguredCap
+REACH ReachedComposeOk
+REACH ReachedDeferredRetain
+REACH ReachedSafeTeardown
